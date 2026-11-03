@@ -1,0 +1,185 @@
+# -*- coding: utf-8 -*-
+"""campus-net-autologin 外壳：工业仪表风主窗口（tkinter）。
+
+设计方向：industrial instrument —— 单屏无滚动、状态即主视觉、暗色默认、
+等宽遥测数字、克制动效（仅状态切换一次过渡）。它不是"漂亮面板"，
+是设备指示灯：每一帧都在回答"系统正常吗"。
+
+驱动：Kernel 抽象（shell/kernel_api.py）。开发期用 MockKernel，
+接入期换 RealKernel，外壳代码零改动。
+"""
+from __future__ import annotations
+
+import sys
+import tkinter as tk
+from tkinter import messagebox, ttk
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from kernel_api import STATE_COLORS, STATE_LABELS, MockKernel  # noqa: E402
+
+# ---- 工业仪表调色板（暗色默认，CSS 变量式集中定义） ----
+BG = "#14161a"          # 底色：近黑，带一点冷
+PANEL = "#1d2026"       # 面板
+PANEL_EDGE = "#2a2e36"
+FG = "#e8eaed"          # 主文字
+FG_DIM = "#8b919b"      # 次级文字
+ACCENT = "#e8eaed"
+MONO = ("Consolas", 11)  # 遥测数字
+DISPLAY = ("Microsoft YaHei UI", 10)
+DISPLAY_BOLD = ("Microsoft YaHei UI", 22, "bold")
+DISPLAY_SMALL = ("Microsoft YaHei UI", 9)
+
+
+class Shell(tk.Tk):
+    """主窗口：状态仪表 + 操作区 + 设置表单（隐藏式）。"""
+
+    def __init__(self, kernel) -> None:
+        super().__init__()
+        self.kernel = kernel
+        self._last_state = None
+        self.title("campus-net-autologin")
+        self.configure(bg=BG)
+        self.geometry("420x520")
+        self.resizable(False, False)
+        self.attributes("-topmost", False)
+        self._build()
+        self._poll()
+
+    # ---------------- 布局 ----------------
+
+    def _build(self) -> None:
+        pad = {"padx": 20, "pady": (0, 0)}
+
+        # 状态仪表（主视觉：色块 + 大字状态 + 细节行）
+        self.card = tk.Frame(self, bg=PANEL, highlightbackground=PANEL_EDGE,
+                             highlightthickness=1)
+        self.card.pack(fill="x", padx=20, pady=(20, 12))
+        self.lamp = tk.Canvas(self.card, width=18, height=18, bg=PANEL,
+                              highlightthickness=0)
+        self.lamp.pack(anchor="w", padx=16, pady=(14, 0))
+        self.state_text = tk.Label(self.card, text="—", font=DISPLAY_BOLD,
+                                   bg=PANEL, fg=FG, anchor="w")
+        self.state_text.pack(fill="x", padx=14)
+        self.detail_text = tk.Label(self.card, text="", font=DISPLAY_SMALL,
+                                    bg=PANEL, fg=FG_DIM, anchor="w")
+        self.detail_text.pack(fill="x", padx=16, pady=(0, 14))
+
+        # 遥测条（等宽数字：周期/退避）
+        self.telemetry = tk.Label(self, text="", font=MONO, bg=BG, fg=FG_DIM,
+                                  anchor="w")
+        self.telemetry.pack(fill="x", padx=22)
+
+        # 操作区
+        btns = tk.Frame(self, bg=BG)
+        btns.pack(fill="x", padx=20, pady=(14, 6))
+        self._button(btns, "立即检测重连", self._on_force).pack(
+            side="left", expand=True, fill="x", padx=(0, 6))
+        self._button(btns, "查流量", self._on_flux).pack(
+            side="left", expand=True, fill="x", padx=(6, 0))
+
+        # 设置表单（T2/T3：换密码/换学校）
+        form = tk.LabelFrame(self, text=" 设置 ", font=DISPLAY, bg=BG, fg=FG_DIM,
+                             highlightbackground=PANEL_EDGE, bd=0)
+        form.pack(fill="x", padx=20, pady=(14, 0))
+        self._labeled(form, "账号", "e_user", 0)
+        self._labeled(form, "密码", "e_pwd", 1, show="•")
+        self._labeled(form, "服务器", "e_server", 2)
+        row = tk.Frame(form, bg=BG)
+        row.grid(row=3, column=0, columnspan=2, sticky="ew", padx=12, pady=(2, 12))
+        self._button(row, "保存并立即测试", self._on_save_test).pack(
+            side="left", expand=True, fill="x", padx=(0, 6))
+        self._button(row, "打开日志", self._on_log).pack(
+            side="left", expand=True, fill="x", padx=(6, 0))
+        form.columnconfigure(1, weight=1)
+
+        # 底部：透明度声明行
+        tk.Label(self, text="仅自动化本人账号登录 · 不绕过任何计费限制",
+                 font=DISPLAY_SMALL, bg=BG, fg=FG_DIM).pack(side="bottom", pady=8)
+
+    def _labeled(self, parent, text, attr, row, show=None):
+        tk.Label(parent, text=text, font=DISPLAY, bg=BG, fg=FG_DIM).grid(
+            row=row, column=0, sticky="w", padx=(12, 6), pady=4)
+        e = ttk.Entry(parent, show=show, font=DISPLAY)
+        e.grid(row=row, column=1, sticky="ew", padx=(0, 12), pady=4)
+        setattr(self, attr, e)
+
+    def _button(self, parent, text, cmd):
+        b = tk.Button(parent, text=text, command=cmd, font=DISPLAY,
+                      bg=PANEL, fg=FG, activebackground=PANEL_EDGE,
+                      activeforeground=FG, relief="flat", bd=0,
+                      highlightthickness=1, highlightbackground=PANEL_EDGE,
+                      cursor="hand2", pady=5)
+        return b
+
+    # ---------------- 状态渲染（克制动效：仅切换时一次颜色过渡） ----------------
+
+    def _poll(self):
+        snap = self.kernel.snapshot()
+        state = snap["state"]
+        color = STATE_COLORS.get(state, FG_DIM)
+        label = STATE_LABELS.get(state, state)
+
+        if state != self._last_state:
+            self._last_state = state
+            self.state_text.config(text=label, fg=color)
+            # 指示灯：外圈描边 + 实心（设备灯语义）
+            self.lamp.delete("all")
+            self.lamp.create_oval(2, 2, 16, 16, outline=color, width=2)
+            self.lamp.create_oval(5, 5, 13, 13, fill=color, outline="")
+            self.card.config(highlightbackground=color)
+            self.state_text.update_idletasks()
+
+        detail = snap.get("detail") or ""
+        remain = snap.get("reject_remaining") or 0
+        if remain:
+            detail = f"{detail} · {int(remain)}s 后重试" if detail else f"{int(remain)}s 后重试"
+        self.detail_text.config(text=detail)
+        self.telemetry.config(text=f"PROBE_INTERVAL {snap['interval']}s")
+
+        self.after(500, self._poll)
+
+    # ---------------- 操作（Command 接口） ----------------
+
+    def _on_force(self):
+        self.kernel.force_reconnect()
+
+    def _on_flux(self):
+        data = self.kernel.fetch_flux()
+        text = "\n".join(f"{k}：{v}" for k, v in data.items())
+        messagebox.showinfo("流量信息", text, parent=self)
+
+    def _on_save_test(self):
+        user = self.e_user.get().strip()
+        pwd = self.e_pwd.get()
+        server = self.e_server.get().strip()
+        if not user or not server:
+            messagebox.showwarning("缺信息", "账号和服务器必填", parent=self)
+            return
+        ok, msg = self.kernel.test_credentials(user, pwd, server)
+        if ok:
+            self.kernel.save_credentials(user, pwd, server)
+            messagebox.showinfo("已保存", msg or "凭据校验通过", parent=self)
+        else:
+            messagebox.showerror("测试失败", msg or "未知错误", parent=self)
+
+    def _on_log(self):
+        log = Path(__file__).resolve().parent.parent / "keeper.log"
+        try:
+            import os
+            if os.name == "nt":
+                os.startfile(log)  # noqa: S606 固定路径
+            else:
+                import webbrowser
+                webbrowser.open(log.as_uri())
+        except OSError:
+            messagebox.showerror("无法打开", f"日志不存在或无关联程序：\n{log}", parent=self)
+
+
+def main() -> None:
+    kernel = MockKernel()  # 接入期：RealKernel()
+    Shell(kernel).mainloop()
+
+
+if __name__ == "__main__":
+    main()
