@@ -49,6 +49,7 @@ DEFAULTS = {
     "probe_timeout": "3",
     "interval": "3",
     "reject_backoff": "600",
+    "transient_backoff": "30",
     "portal_down_wait": "30",
     "ssl_verify": "false",
     "bind_ip": "",
@@ -160,9 +161,11 @@ class Keeper:
         self.interval = clamp(float(cfg["interval"]), 1, 300, "interval")
         self.probe_timeout = clamp(float(cfg["probe_timeout"]), 1, 15, "probe_timeout")
         self.reject_backoff = clamp(float(cfg["reject_backoff"]), 60, 86400, "reject_backoff")
+        self.transient_backoff = clamp(float(cfg["transient_backoff"]), 5, 600, "transient_backoff")
         self.portal_down_wait = clamp(float(cfg["portal_down_wait"]), 5, 600, "portal_down_wait")
         self.reject_until = 0.0  # time.monotonic() 基准，避免墙钟回拨延长退避
         self.suspect = 0         # 连续"登录成功但探测仍失败"计数（登录风暴熔断）
+        self.transient_streak = 0  # 连续瞬态拒绝计数（升级防风暴）
         self.extra_wait = 0.0
         self.state = "starting"
         self.state_detail = ""
@@ -355,6 +358,7 @@ class Keeper:
             self.set_state("online")
             self.reject_until = 0.0
             self.suspect = 0
+            self.transient_streak = 0
             self.extra_wait = 0.0
             return
         if not self.portal_alive():
@@ -379,11 +383,28 @@ class Keeper:
             self.log.info("自动重连成功")
             self.set_state("online")
             self.reject_until = 0.0
+            self.transient_streak = 0
             self.clash_recover()
         else:
-            self.log.warning("登录被拒：%s", msg)
-            self.reject_until = time.monotonic() + self.reject_backoff
-            self.set_state("rejected", msg)
+            self.handle_rejection(msg)
+
+    # 瞬态错误标记：掉线/时段切换竞态（2026-11-04 02:11 实测 NOAUTH）等，重试即可成功
+    TRANSIENT_MARKS = ("noauth", "not taken", "请求异常", "空响应", "timeout", "timed out")
+
+    def handle_rejection(self, msg: str) -> None:
+        """拒绝分类退避：瞬态错误短退避快速重试（防明早时段切换卡 10 分钟），
+        硬错误（密码/额度/锁定）长退避；瞬态连续 5 次升级为长退避防风暴。"""
+        transient = any(w in msg.lower() for w in self.TRANSIENT_MARKS)
+        if transient:
+            self.transient_streak += 1
+            wait = self.reject_backoff if self.transient_streak >= 5 else self.transient_backoff
+        else:
+            self.transient_streak = 0
+            wait = self.reject_backoff
+        self.reject_until = time.monotonic() + wait
+        self.log.warning("登录被拒（%s退避 %s 秒）：%s",
+                         "瞬态" if transient else "硬性", int(wait), msg)
+        self.set_state("rejected", msg)
 
     def run(self) -> None:
         """常驻主循环：先探测再等待（启动即测，不留假在线窗口）。"""
