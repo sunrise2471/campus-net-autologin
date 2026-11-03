@@ -285,8 +285,10 @@ class Keeper:
         """
         try:
             with self.net_lock:
+                # 实测 userflux 偶发 >3s（2026-11-04 01:20 日志），非探测路径，放宽超时
                 r = self.session.post(self.cfg["server"] + "/ac_portal/userflux",
-                                      headers=self._headers(), timeout=self.probe_timeout)
+                                      headers=self._headers(),
+                                      timeout=max(8.0, self.probe_timeout * 2))
         except requests.RequestException as exc:
             return {"错误": f"请求异常: {exc}"}
         r.encoding = "utf-8"
