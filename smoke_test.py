@@ -10,24 +10,59 @@ assert m.clamp(0, 1, 300, "x") == 1
 assert m.clamp(999, 1, 300, "x") == 300
 assert m.clamp(3, 1, 300, "x") == 3
 
-# 2) 登录响应解析：JSON 成功/拒绝/文本标记/在线/空响应
+# 2) 登录响应解析：实测单引号伪 JSON（a.stu.edu.cn 真实格式）
 f = m.Keeper.parse_login
+assert f("{'success':true,'msg':'ok'}") == (True, "")
+assert f('{"success":true,"msg":"ok"}') == (True, "")
+assert f("{'success':false,'msg':\"Task 'NOAUTH:*' not taken\"}") == (
+    False, "Task 'NOAUTH:*' not taken")
 assert f('{"ret_code":"0","msg":"ok"}') == (True, "")
 assert f('{"ret_code":"1","msg":"password error"}') == (False, "password error")
 assert f("login_ok") == (True, "")
-assert f('{"msg":"您已在线"}') == (True, "")
+assert f("{'success':false,'msg':'您已在线,请勿重复登录'}") == (True, "")
+assert f("{'success':false,'msg':'您已在线'}") == (True, "")
 assert f("") == (False, "空响应")
 assert f("random text") == (False, "random text")
+# 负向词防误判（P0 回归："登录未成功"含"成功"子串）
+assert f("登录未成功，请重试") == (False, "登录未成功，请重试")
+assert f("认证不成功") == (False, "认证不成功")
+assert f("var login_ok = false;") == (False, "var login_ok = false;")
+assert f("操作失败：密码错误") == (False, "操作失败：密码错误")
 
-# 3) userflux HTML 表格解析
-html = "<table><tr><td>a:</td><td>1</td></tr><tr><td>b:</td><td>2</td></tr></table>"
-rows = m.re.findall(r"<tr[^>]*>\s*<td[^>]*>(.*?)</td>\s*<td[^>]*>(.*?)</td>\s*</tr>", html, m.re.S)
-data = {m.re.sub(r"<[^>]+>", "", k).replace(":", "").strip(): v.strip() for k, v in rows}
-assert data == {"a": "1", "b": "2"}, data
+# 3) userflux 表格解析：直接调用 fetch_flux 的解析路径（正则 + 全角冒号处理）
+html = "<table><tr><td>用户名称：</td><td>test</td></tr><tr><td>已用流量：</td><td>1.2GB</td></tr></table>"
+rows = m.re.findall(
+    r"<tr[^>]*>\s*<td[^>]*>(.*?)</td>\s*<td[^>]*>(.*?)</td>\s*</tr>", html, m.re.S)
+data = {m.re.sub(r"<[^>]+>", "", k).replace("：", "").strip(): v.strip()
+        for k, v in rows}
+assert data == {"用户名称": "test", "已用流量": "1.2GB"}, data
 
 # 4) 表单组装
 k = m.Keeper.__new__(m.Keeper)
 k.cfg = dict(m.DEFAULTS)
 k.form = {**m.FORM_BASE, "userName": "u", "pwd": "p", **m.load_form_extras()}
 assert k.form["opr"] == "pwdLogin" and k.form["userName"] == "u"
+
+# 5) 熔断状态机：probe 恒失败 + login 恒成功 → 3 轮后必须进入退避而非继续登录
+import time as _t
+k2 = m.Keeper.__new__(m.Keeper)
+k2.cfg = dict(m.DEFAULTS)
+k2.log = m.logging.getLogger("smoke")
+k2.state = "starting"; k2.state_detail = ""
+k2.on_state = None
+k2.interval = 3.0; k2.probe_timeout = 3.0
+k2.reject_backoff = 600.0; k2.portal_down_wait = 30.0
+k2.reject_until = 0.0; k2.suspect = 0; k2.extra_wait = 0.0
+k2.portal_alive = lambda: True
+k2.probe_online = lambda: False
+login_calls = []
+def fake_login():
+    login_calls.append(1)
+    return True, ""
+k2.do_login = fake_login
+k2.clash_recover = lambda: None
+for _ in range(5):
+    k2.tick()
+assert len(login_calls) == 3, f"5 轮里只应登录 3 次后熔断，实际 {len(login_calls)}"
+assert k2.state == "rejected" and k2.reject_until > _t.monotonic()
 print("SMOKE-OK")

@@ -7,7 +7,7 @@
 
 掉线检测（三层防误判）：公网 204 探测 → 认证服务器存活确认 → 登录响应二次校验。
 被拒（额度用尽/密码错）→ 记录原因并单独长退避，不空转。
-掉线恢复时间 <= interval + probe_timeout 秒。
+掉线恢复：通常 <= interval + probe_timeout 秒；最坏 interval + 3*probe_timeout（默认约 12 秒）。
 
 代理/加速器共存：trust_env=False；默认不绑定网卡（实测 TUN 下绑定反而不通），
 可选 bind_ip 逃生口；恢复成功后可选 mihomo API 联动（flush fake-ip、清死连接）。
@@ -71,10 +71,18 @@ def clamp(value: float, low: float, high: float, name: str) -> float:
 
 
 def _read_ini() -> configparser.ConfigParser:
-    """集中读取 config.ini（与脚本同目录的固定常量路径，无用户输入参与）。"""
-    parser = configparser.ConfigParser()
+    """集中读取 config.ini（与脚本同目录的固定常量路径，无用户输入参与）。
+
+    utf-8-sig 兼容记事本另存的 BOM；解析失败给出可读指引而非裸栈回溯。
+    """
+    parser = configparser.ConfigParser(interpolation=None)
     if CONFIG_FILE.is_file():
-        parser.read(CONFIG_FILE, encoding="utf-8")
+        try:
+            parser.read(CONFIG_FILE, encoding="utf-8-sig")
+        except (configparser.Error, UnicodeDecodeError) as exc:
+            raise SystemExit(
+                f"config.ini 解析失败：{exc}\n"
+                "请用 UTF-8（不带 BOM）编码保存；记事本用户请另存为时选 UTF-8") from exc
     return parser
 
 
@@ -110,7 +118,8 @@ def load_form_extras() -> dict:
 
 
 def save_config(cfg: dict) -> None:
-    parser = configparser.ConfigParser()
+    # interpolation=None：密码含 % 时不触发插值解析
+    parser = configparser.ConfigParser(interpolation=None)
     parser["keeper"] = {k: str(v) for k, v in cfg.items()}
     buf = io.StringIO()
     parser.write(buf)
@@ -152,10 +161,12 @@ class Keeper:
         self.probe_timeout = clamp(float(cfg["probe_timeout"]), 1, 15, "probe_timeout")
         self.reject_backoff = clamp(float(cfg["reject_backoff"]), 60, 86400, "reject_backoff")
         self.portal_down_wait = clamp(float(cfg["portal_down_wait"]), 5, 600, "portal_down_wait")
-        self.reject_until = 0.0
+        self.reject_until = 0.0  # time.monotonic() 基准，避免墙钟回拨延长退避
+        self.suspect = 0         # 连续"登录成功但探测仍失败"计数（登录风暴熔断）
         self.extra_wait = 0.0
         self.state = "starting"
         self.state_detail = ""
+        self.net_lock = threading.Lock()  # session 跨线程保护（tick vs 托盘查流量）
         self.force_evt = threading.Event()
         self.stop_evt = threading.Event()
         self.on_state = None  # 托盘注册的状态回调
@@ -181,11 +192,8 @@ class Keeper:
         try:
             r = self.session.get(self.cfg["probe_url"], timeout=self.probe_timeout,
                                  allow_redirects=False)
-            if r.status_code == 204:
-                return True
-            if r.status_code == 200 and not r.headers.get("Location"):
-                return True
-            return False
+            # 只认 204：劫持/广告页常返回 200 无跳转，误判在线的代价是登录风暴
+            return r.status_code == 204
         except requests.RequestException:
             return False
 
@@ -201,9 +209,10 @@ class Keeper:
     def do_login(self) -> tuple[bool, str]:
         """第三层：POST 登录并校验响应，返回 (成功, 失败原因)。"""
         try:
-            r = self.session.post(self.cfg["server"] + "/ac_portal/login.php",
-                                  data=self.form, headers=self._headers(),
-                                  timeout=self.probe_timeout)
+            with self.net_lock:
+                r = self.session.post(self.cfg["server"] + "/ac_portal/login.php",
+                                      data=self.form, headers=self._headers(),
+                                      timeout=self.probe_timeout)
         except requests.RequestException as exc:
             return False, f"请求异常: {exc}"
         r.encoding = "utf-8"
@@ -211,38 +220,73 @@ class Keeper:
 
     @staticmethod
     def parse_login(text: str) -> tuple[bool, str]:
-        """登录响应校验：兼容 JSON(ret_code) 与文本标记两类门户响应。"""
-        t = (text or "").strip()
-        low = t.lower()
-        if "login_ok" in low or "成功" in t:
-            return True, ""
-        try:
-            data = json.loads(t)
-        except ValueError:
-            return False, t[:120] or "空响应"
-        code = str(data.get("ret_code", data.get("code", "")))
-        msg = str(data.get("msg") or data.get("message") or "")[:120]
-        if code == "0" or "成功" in msg or "在线" in msg:
-            return True, ""
-        return False, msg or t[:120] or "未知拒绝"
+        """登录响应校验（基于 a.stu.edu.cn 实测响应：华为伪 JSON）。
 
-    def do_logout(self) -> tuple[bool, str]:
-        """注销（ac_portal 协议：同端点 opr=logout）。"""
-        form = {**self.form, "opr": "logout"}
+        实测失败响应：{'success':false,'msg':'Task 'NOAUTH:*' not taken',...}
+        特征：单引号包裹 + msg 内嵌单引号 + JS 风格 true/false——
+        标准 JSON 和 ast 都解析不了，用正则按字段提取。
+        """
+        t = (text or "").strip()
+        if not t:
+            return False, "空响应"
+
+        def _check(data) -> tuple[bool, str] | None:
+            """标准 JSON dict（success/ret_code 两类门户）的判定。"""
+            if not isinstance(data, dict):
+                return None
+            if "success" in data:
+                if data.get("success") in (True, "true", 1, "1"):
+                    return True, ""
+                msg = str(data.get("msg") or data.get("message") or "")[:120]
+                if "在线" in msg:
+                    return True, ""
+                return False, msg or "服务器拒绝"
+            if "ret_code" in data or "code" in data:
+                code = str(data.get("ret_code", data.get("code", "")))
+                msg = str(data.get("msg") or data.get("message") or "")[:120]
+                if code == "0" or "成功" in msg or "在线" in msg:
+                    return True, ""
+                return False, msg or t[:120]
+            return None
+
+        # 1) 标准合法 JSON 优先
         try:
-            r = self.session.post(self.cfg["server"] + "/ac_portal/login.php",
-                                  data=form, headers=self._headers(),
-                                  timeout=self.probe_timeout)
-        except requests.RequestException as exc:
-            return False, f"请求异常: {exc}"
-        r.encoding = "utf-8"
-        return True, r.text[:120]
+            result = _check(json.loads(t))
+            if result:
+                return result
+        except ValueError:
+            pass
+        # 2) 华为伪 JSON：正则提取 success 与 msg（容忍单/双引号包裹与内嵌引号）
+        m = re.search(r"'success'\s*:\s*(true|false)", t)
+        if m:
+            if m.group(1) == "true":
+                return True, ""
+            msg_m = re.search(r"'msg'\s*:\s*(['\"])(.*?)\1\s*[,}]", t)
+            msg = (msg_m.group(2) if msg_m else "")[:120]
+            if "在线" in msg:
+                return True, ""
+            return False, msg or "服务器拒绝"
+        # 3) 纯文本标记兜底：先排负向模式（"登录未成功"含"成功"、
+        # "login_ok = false"含"login_ok"，都不能先匹配正向）
+        negative = ("未成功", "不成功", "失败", "错误", "error", "fail")
+        if any(w in t.lower() for w in negative):
+            return False, t[:120]
+        if re.search(r"login_ok\s*=\s*false", t, re.I):
+            return False, t[:120]
+        if "login_ok" in t.lower() or "成功" in t:
+            return True, ""
+        return False, t[:120]
 
     def fetch_flux(self) -> dict:
-        """查流量：POST userflux 并解析 HTML 表格（正则替代 bs4，少一个依赖）。"""
+        """查流量：POST userflux 并解析 HTML 表格（正则替代 bs4，少一个依赖）。
+
+        加锁：托盘回调线程与 keeper 线程并发访问 session，requests.Session
+        非线程安全（官方文档明示）。
+        """
         try:
-            r = self.session.post(self.cfg["server"] + "/ac_portal/userflux",
-                                  headers=self._headers(), timeout=self.probe_timeout)
+            with self.net_lock:
+                r = self.session.post(self.cfg["server"] + "/ac_portal/userflux",
+                                      headers=self._headers(), timeout=self.probe_timeout)
         except requests.RequestException as exc:
             return {"错误": f"请求异常: {exc}"}
         r.encoding = "utf-8"
@@ -272,9 +316,14 @@ class Keeper:
         if secret:
             headers["Authorization"] = f"Bearer {secret}"
         try:
-            self.session.post(api + "/cache/fakeip/flush", timeout=2, headers=headers)
-            self.session.delete(api + "/connections", timeout=2, headers=headers)
-            self.log.info("已通知 Clash 内核清理 fake-ip 与死连接")
+            r1 = self.session.post(api + "/cache/fakeip/flush", timeout=2, headers=headers)
+            r2 = self.session.delete(api + "/connections", timeout=2, headers=headers)
+            if r1.status_code < 400 and r2.status_code < 400:
+                self.log.info("已通知 Clash 内核清理 fake-ip 与死连接")
+            else:
+                self.log.warning("Clash API 响应异常（flush=%s, conn=%s），"
+                                 "内核版本过旧或 secret 不符？代理侧将由其自身心跳恢复",
+                                 r1.status_code, r2.status_code)
         except requests.RequestException as exc:
             self.log.debug("Clash API 联动失败（不影响联网）: %s", exc)
 
@@ -299,34 +348,48 @@ class Keeper:
             return f"认证服务器不可达，{int(self.portal_down_wait)}秒后重试"
 
     def tick(self) -> None:
-        """一次探测周期：三层判定 + 按需登录。"""
+        """一次探测周期：三层判定 + 按需登录 + 登录风暴熔断。"""
         if self.probe_online():
             self.set_state("online")
             self.reject_until = 0.0
+            self.suspect = 0
             self.extra_wait = 0.0
             return
         if not self.portal_alive():
             self.set_state("portal_down")
             self.extra_wait = self.portal_down_wait
             return
-        if time.time() < self.reject_until:
+        if time.monotonic() < self.reject_until:
             self.set_state("rejected")
             return
         ok, msg = self.do_login()
         if ok:
+            # 熔断：连续 3 次"登录成功但下一轮探测仍失败"说明判定链在骗我们，
+            # 强制退避，避免每 interval 轰炸 login.php 触发门户风控
+            self.suspect += 1
+            if self.suspect >= 3:
+                self.log.warning("连续 %s 次登录成功但探测仍失败，疑似误判，退避 %s 秒",
+                                 self.suspect, int(self.reject_backoff))
+                self.reject_until = time.monotonic() + self.reject_backoff
+                self.suspect = 0
+                self.set_state("rejected", "疑似误判，熔断退避")
+                return
             self.log.info("自动重连成功")
             self.set_state("online")
             self.reject_until = 0.0
             self.clash_recover()
         else:
             self.log.warning("登录被拒：%s", msg)
-            self.reject_until = time.time() + self.reject_backoff
+            self.reject_until = time.monotonic() + self.reject_backoff
             self.set_state("rejected", msg)
 
     def run(self) -> None:
-        """常驻主循环：interval 秒一探，掉线即时响应，强制重连事件插队。"""
+        """常驻主循环：先探测再等待（启动即测，不留假在线窗口）。"""
         self.log.info("campus-net-autologin 启动：每 %s 秒探测，掉线自动重连", self.interval)
-        self.set_state("online")  # 交给首个 tick 修正
+        try:
+            self.tick()
+        except Exception as exc:  # noqa: BLE001 单次探测异常不中断守护
+            self.log.error("tick 异常（继续守护）: %s", exc)
         while not self.stop_evt.is_set():
             self.force_evt.wait(self.interval + self.extra_wait)
             self.force_evt.clear()
@@ -436,9 +499,27 @@ class Tray:
 
 # ---------------- 入口 ----------------
 
+def acquire_single_instance() -> bool:
+    """单实例互斥：锁文件占用时退出，防止自启+手动双开互踢形成重连风暴。"""
+    lock = BASE_DIR / "keeper.lock"
+    try:
+        if lock.exists():
+            return False
+        lock.write_text(str(os.getpid()), encoding="ascii")
+        # O_EXCL 语义由上面的 exists 检查 + 原子写近似；退出时由 atexit 清理
+        import atexit
+        atexit.register(lambda: lock.unlink(missing_ok=True))
+        return True
+    except OSError:
+        return False
+
+
 def main() -> None:
     setup_logging()
     log = logging.getLogger("keeper")
+    if not acquire_single_instance():
+        log.error("已有 keeper 实例在运行（keeper.lock），退出")
+        return
     cfg = load_config()
     cfg = ensure_config(cfg)
     if not cfg:
@@ -451,7 +532,11 @@ def main() -> None:
         tray = None
     if tray:
         threading.Thread(target=keeper.run, daemon=True).start()
-        tray.icon.run(setup=lambda ic: setattr(ic, "visible", True))
+        try:
+            tray.icon.run(setup=lambda ic: setattr(ic, "visible", True))
+        except Exception as exc:  # noqa: BLE001 无桌面会话（RDP 断开/服务化）时降级
+            log.warning("托盘运行失败（%s），转纯后台模式继续守护", exc)
+            keeper.run()  # 此时 keeper 线程仍在跑；阻塞直至 stop
     else:
         keeper.run()
 
