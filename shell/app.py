@@ -44,6 +44,9 @@ class Shell(tk.Tk):
         self.resizable(False, False)
         self.attributes("-topmost", False)
         self._build()
+        self._banner = None
+        if getattr(kernel, "needs_setup", False):
+            self._enter_wizard()
         self._poll()
 
     # ---------------- 布局 ----------------
@@ -73,6 +76,7 @@ class Shell(tk.Tk):
         # 操作区
         btns = tk.Frame(self, bg=BG)
         btns.pack(fill="x", padx=20, pady=(14, 6))
+        self.btns = btns  # 向导退出时用于 pack(before=) 恢复布局
         self._button(btns, "立即检测重连", self._on_force).pack(
             side="left", expand=True, fill="x", padx=(0, 6))
         self._button(btns, "查流量", self._on_flux).pack(
@@ -111,6 +115,27 @@ class Shell(tk.Tk):
                       highlightthickness=1, highlightbackground=PANEL_EDGE,
                       cursor="hand2", pady=5)
         return b
+
+    # ---------------- 首配向导（T1 流失点） ----------------
+
+    def _enter_wizard(self):
+        self._banner = tk.Label(
+            self, text="首次配置：填写下方账号 → 保存并立即测试，通过后自动开始守护",
+            font=DISPLAY, bg="#7a4f01", fg="#ffe9c2", anchor="w", padx=14, pady=8)
+        self._banner.pack(fill="x", padx=20, pady=(20, 0), before=self.btns)
+        self.card.pack_forget()          # 向导期隐藏状态仪表（还没有守护）
+        self.telemetry.pack_forget()
+        self.e_server.delete(0, "end")
+        self.e_server.insert(0, "https://a.stu.edu.cn")  # 文档默认值
+        self.e_user.focus_set()
+
+    def _exit_wizard(self):
+        if self._banner is not None:
+            self._banner.destroy()
+            self._banner = None
+        self.card.pack(fill="x", padx=20, pady=(20, 12), before=self.btns)
+        self.telemetry.pack(fill="x", padx=22, before=self.btns)
+        self._last_state = None  # 强制下次 poll 重绘状态
 
     # ---------------- 状态渲染（克制动效：仅切换时一次颜色过渡） ----------------
 
@@ -157,11 +182,19 @@ class Shell(tk.Tk):
             messagebox.showwarning("缺信息", "账号和服务器必填", parent=self)
             return
         ok, msg = self.kernel.test_credentials(user, pwd, server)
-        if ok:
-            self.kernel.save_credentials(user, pwd, server)
-            messagebox.showinfo("已保存", msg or "凭据校验通过", parent=self)
-        else:
+        if not ok:
             messagebox.showerror("测试失败", msg or "未知错误", parent=self)
+            return
+        self.kernel.save_credentials(user, pwd, server)
+        extra = ""
+        if hasattr(self.kernel, "apply_credentials"):
+            started, start_msg = self.kernel.apply_credentials()
+            if not started:
+                messagebox.showerror("已保存但守护未启动", start_msg, parent=self)
+                return
+            extra = f"\n{start_msg}"
+            self._exit_wizard()
+        messagebox.showinfo("已保存", (msg or "凭据校验通过") + extra, parent=self)
 
     def _on_log(self):
         log = Path(__file__).resolve().parent.parent / "keeper.log"
