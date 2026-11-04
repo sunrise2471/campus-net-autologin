@@ -41,12 +41,12 @@ def _disk_values(values: dict) -> dict:
     1) 运行态 cfg["password"] 是从 keyring 还原的真实密码，绝不能写回 ini
        —— 一律基于磁盘值（<keyring> 占位或明文遗留），不碰运行态。
     2) 只覆盖本次提交的键，用户手工编辑 ini 的其它键不被旧快照回滚。
+       （审查 P1-1 修复：不再无条件把 password 改写成 <keyring> 占位——
+       keyring 降级（明文遗留）环境下那等于每次保存都埋雷，重启丢凭据；
+       磁盘是什么形态就保持什么形态，只有本次确有新密码才改写。）
     """
-    from shell.credentials import PLACEHOLDER
     disk = load_config()
     disk.update({kk: str(vv) for kk, vv in values.items()})
-    # 面板不提交 password；即使提交，也强制保持占位（明文遗留除外）
-    disk["password"] = PLACEHOLDER if "password" not in values else str(values["password"])
     # response.* 是 [response] 段的合并视图，不写回 [keeper]（save_config 已保留
     # 原段）——否则 ini 里会多出无意义脏键，且下次 load_config 段语义混乱。
     return {kk: vv for kk, vv in disk.items() if not kk.startswith("response.")}

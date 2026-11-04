@@ -178,10 +178,12 @@ def save_config(cfg: dict) -> None:
     原子写（trouble-maker P2-24）：先写临时文件再 os.replace——崩溃在写中途
     不会留下半截 config 让下次启动直接 SystemExit。
     """
-    parser = _read_ini()  # 读回现有内容（含 [form]）
+    parser = _read_ini()  # 读回现有内容（含 [form]/[response]）
     if not parser.has_section("keeper"):
         parser.add_section("keeper")
     for k, v in cfg.items():
+        if k.startswith("response."):
+            continue  # [response] 合并键属另一段：任何旁路落盘都不得泄漏（审查 P2-5 根修）
         parser.set("keeper", k, str(v))
     buf = io.StringIO()
     parser.write(buf)
@@ -216,15 +218,18 @@ def ensure_config(cfg: dict) -> dict | None:
 def _raw_http(host: str, ip: str, path: str = "/", method: str = "GET",
               body: str = "", headers: dict | None = None,
               bind_ip: str = "", timeout: float = 4.0,
-              use_tls: bool = False, verify: bool = False) -> tuple[int, dict, str]:
+              use_tls: bool = False, verify: bool = False,
+              port: int = 0) -> tuple[int, dict, str]:
     """绕开 TUN 的裸 HTTP，返回 (状态码, 响应头 dict, 响应体前 2KB)。
 
     2026-11-04 实测：TUN 接管系统 DNS（fake-ip），绑定源后域名解析也失败，
     故必须由调用方先用校园网 DNS（内网可达，不被 TUN 劫持）解析出真实 IP。
     verify=True 时启用证书校验（校园门户多为自签，默认 False；审查 P2-22
     曾指出 ssl_verify 是死开关，现真正接入）。
+    port=0 时按 scheme 取缺省 80/443；带显式端口的门户（:8080 等）由调用方
+    经 _server_target 解析后透传（审查 P1-3：原硬编码端口，带端口门户必死）。
     """
-    port = 443 if use_tls else 80
+    port = port or (443 if use_tls else 80)
     head = dict(headers or {})
     head.setdefault("Host", host)
     head.setdefault("Connection", "close")
@@ -285,11 +290,32 @@ def _raw_http(host: str, ip: str, path: str = "/", method: str = "GET",
 def physical_http(host: str, ip: str, path: str = "/", method: str = "GET",
                   body: str = "", headers: dict | None = None,
                   bind_ip: str = "", timeout: float = 4.0,
-                  use_tls: bool = False, verify: bool = False) -> tuple[int, str]:
+                  use_tls: bool = False, verify: bool = False,
+                  port: int = 0) -> tuple[int, str]:
     """_raw_http 的 (状态码, 响应体前 2KB) 视图（调用方大多不关心响应头）。"""
     status, _, resp_body = _raw_http(host, ip, path, method, body, headers,
-                                     bind_ip, timeout, use_tls, verify)
+                                     bind_ip, timeout, use_tls, verify, port)
     return status, resp_body
+
+
+def _server_target(server: str) -> tuple[str, int]:
+    """server 字符串 → (host, port)。带显式端口（如 :8080）时解析之，缺省按
+    scheme 80/443；无 scheme 视为 https（与 _use_tls 语义一致）。
+    修复审查 P1-3：原先 _raw_http 硬编码端口，探测自填回的 http://host:8080
+    门户必死；且 split("//")[-1] 会把 "host:8080" 整体当主机名去解析。"""
+    from urllib.parse import urlparse
+    s = (server or "").strip()
+    if "://" not in s:
+        s = "https://" + s
+    u = urlparse(s)
+    host = u.hostname or ""
+    try:
+        port = u.port
+    except ValueError:
+        port = None
+    if not port:
+        port = 443 if u.scheme != "http" else 80
+    return host, port
 
 
 def detect_portal(probe_ips: str = "", bind_ip: str = "", campus_dns: str = "",
@@ -324,7 +350,8 @@ def detect_portal(probe_ips: str = "", bind_ip: str = "", campus_dns: str = "",
         if not pip:
             continue
         st2, _, body2 = _http(phost, pip, lp, bind_ip=bind_ip,
-                              timeout=timeout, use_tls=(u.scheme == "https"))
+                              timeout=timeout, use_tls=(u.scheme == "https"),
+                              port=_server_target(base)[1])
         if st2 and ("ac_portal" in body2 or "pwdLogin" in body2):
             return base
     return ""
@@ -580,7 +607,9 @@ def system_dns_resolve(host: str) -> str:
     出来"，不会把凭据发往任何猜测/劫持地址（解析失败仍返回 ""，调用方拒发）。
     """
     try:
-        return socket.getaddrinfo(host, None)[0][4][0]
+        # 只取 IPv4 结果（_raw_http 只建 AF_INET socket，v6 结果会让全链路必败）
+        infos = [a[4][0] for a in socket.getaddrinfo(host, None) if a[0] == socket.AF_INET]
+        return infos[0] if infos else ""
     except OSError:
         return ""
 
@@ -670,6 +699,7 @@ class Keeper:
         self._portal_ip = ""     # 门户真实 IP 缓存（校园 DNS 解析，TUN 下必需）
         self._portal_host = ""   # 缓存对应的 host（改 server 即失效）
         self._portal_ip_at = 0.0
+        self._portal_port = 0    # 带端口门户的连接端口（_server_target 解析，P1-3）
         self._bind_retry_at = 0.0   # 上次物理源重发现时刻（portal_down 节流，P2-8）
         self.extra_wait = 0.0
         self.state = "starting"
@@ -687,15 +717,33 @@ class Keeper:
         cfg = self.cfg
         self.form = {**FORM_BASE, "userName": cfg["username"], "pwd": cfg["password"],
                      **load_form_extras()}
-        self.interval = clamp(float(cfg["interval"]), 1, 300, "interval")
-        self.probe_timeout = clamp(float(cfg["probe_timeout"]), 1, 15, "probe_timeout")
-        self.reject_backoff = clamp(float(cfg["reject_backoff"]), 60, 86400, "reject_backoff")
-        self.transient_backoff = clamp(float(cfg["transient_backoff"]), 5, 600, "transient_backoff")
-        self.portal_down_wait = clamp(float(cfg["portal_down_wait"]), 5, 600, "portal_down_wait")
+
+        def _num(key: str, low: float, high: float) -> float:
+            """非法数值键回落默认并告警（trouble-maker P1-2：原 float() 直接在
+            __init__ 抛 ValueError → pythonw 下零输出静默退出，无日志无托盘）。"""
+            try:
+                return clamp(float(str(cfg.get(key, "")).strip() or DEFAULTS[key]),
+                             low, high, key)
+            except ValueError:
+                self.log.warning("配置 %s=%r 不是合法数字，已回落默认值 %s",
+                                 key, cfg.get(key), DEFAULTS[key])
+                return clamp(float(DEFAULTS[key]), low, high, key)
+
+        self.interval = _num("interval", 1, 300)
+        self.probe_timeout = _num("probe_timeout", 1, 15)
+        self.reject_backoff = _num("reject_backoff", 60, 86400)
+        self.transient_backoff = _num("transient_backoff", 5, 600)
+        self.portal_down_wait = _num("portal_down_wait", 5, 600)
         # 登录超时独立（P1-7：门户 RADIUS 后端 3-6 秒才回，复用 probe_timeout
         # 会"向导测过、守护老超时"）；0/缺省 = 自适应 max(6, 2×probe_timeout)
-        _lt = float(cfg.get("login_timeout", "0") or 0)
-        self.login_timeout = clamp(_lt, 6, 60, "login_timeout") if _lt else max(6.0, 2 * self.probe_timeout)
+        try:
+            _lt = float(str(cfg.get("login_timeout", "0")).strip() or 0)
+        except ValueError:
+            self.log.warning("配置 login_timeout=%r 不是合法数字，按 0（自适应）处理",
+                             cfg.get("login_timeout"))
+            _lt = 0.0
+        self.login_timeout = clamp(_lt, 6, 60, "login_timeout") if _lt \
+            else max(6.0, 2 * self.probe_timeout)
 
     def apply_config(self, cfg: dict) -> None:
         """设置页热重载（保存即生效）：重新推导运行时参数、失效门户 DNS
@@ -750,7 +798,8 @@ class Keeper:
         net_lock（trouble-maker P1-3）：tick 线程、Desk 取数线程、面板改
         配置线程共用本缓存——锁住"查缓存→解析→写缓存"全程，杜绝半新半旧。
         """
-        host = self.cfg["server"].split("//")[-1].strip("/")
+        host, port = _server_target(self.cfg["server"])
+        self._portal_port = port   # do_login/portal_alive/fetch_flux 按此端口连接
         with self.net_lock:
             now = time.monotonic()
             if (self._portal_ip and self._portal_host == host
@@ -830,7 +879,8 @@ class Keeper:
             return False  # 不在校园网/解析失败：视为门户不可达，不发任何凭据
         status, _ = physical_http(host, ip, self.cfg["login_page"],
                                   bind_ip=self.bind_ip, use_tls=self._use_tls(),
-                                  verify=self._tls_verify(), timeout=self.probe_timeout)
+                                  verify=self._tls_verify(), timeout=self.probe_timeout,
+                                  port=self._portal_port)
         return 0 < status < 500
 
     def do_login(self) -> tuple[bool, str]:
@@ -846,7 +896,7 @@ class Keeper:
             headers={"Content-Type": "application/x-www-form-urlencoded",
                      **self._headers()},
             bind_ip=self.bind_ip, use_tls=self._use_tls(), verify=self._tls_verify(),
-            timeout=self.login_timeout)
+            timeout=self.login_timeout, port=self._portal_port)
         if status == 0:
             return False, f"请求异常: {text}"
         return self.parse_login(text)
@@ -861,7 +911,7 @@ class Keeper:
         server = cfg["server"]
         campus_dns = cfg.get("campus_dns", "")
         bind_ip = discover_physical_ip(campus_dns)
-        host = server.split("//")[-1].strip("/")
+        host, port = _server_target(server)
         ip = host if host.replace(".", "").isdigit() else campus_dns_resolve(host, campus_dns, bind_ip)
         if not ip:
             # 校园 DNS 未配置/不可达 → 系统 DNS 回退，解析的仍是用户填的 host
@@ -879,7 +929,8 @@ class Keeper:
                                      use_tls=not server.startswith("http://"),
                                      verify=str(cfg.get("ssl_verify", "false")).lower() == "true",
                                      timeout=float(cfg.get("login_timeout", "0") or 0)
-                                     or max(6.0, 2 * float(cfg.get("probe_timeout", "3"))))
+                                     or max(6.0, 2 * float(cfg.get("probe_timeout", "3"))),
+                                     port=port)
         if status == 0:
             return False, f"请求异常: {text}"
         return Keeper.parse_login(text)
@@ -971,7 +1022,7 @@ class Keeper:
             headers={"Content-Type": "application/x-www-form-urlencoded",
                      **self._headers()},
             bind_ip=self.bind_ip, use_tls=self._use_tls(), verify=self._tls_verify(),
-            timeout=max(8.0, self.probe_timeout * 2))
+            timeout=max(8.0, self.probe_timeout * 2), port=self._portal_port)
         if status == 0:
             return {"错误": f"请求异常: {text}"}
         rows = re.findall(

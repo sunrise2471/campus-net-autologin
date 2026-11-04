@@ -36,6 +36,10 @@ def read_ini() -> configparser.ConfigParser:
 
 
 def write_ini(parser: configparser.ConfigParser) -> None:
+    """原子写（与 save_config 同一纪律）：中途崩溃不留半截 ini
+    （半截 config 会让下次启动直接 SystemExit，审查 P2-8）。"""
     buf = io.StringIO()
     parser.write(buf)
-    CONFIG_FILE.write_text(buf.getvalue(), encoding="utf-8")
+    tmp = CONFIG_FILE.with_suffix(".tmp")
+    tmp.write_text(buf.getvalue(), encoding="utf-8")
+    os.replace(tmp, CONFIG_FILE)

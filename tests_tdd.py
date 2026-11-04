@@ -1861,8 +1861,8 @@ check("指纹 CLI 异协议明确说不适用", t25_cli_detect_other_protocol)
 print("== 循环26：模拟门户端到端 + 失败现场自诊断 ==")
 
 
-def _sim_portal(dialect_body: str, dialect_ok: bool):
-    """本地假门户（127.0.0.1:80，行为符合 ac_portal 公开规范）：
+def _sim_portal(dialect_body: str, dialect_ok: bool, port: int = 80):
+    """本地假门户（127.0.0.1，行为符合 ac_portal 公开规范）：
     未认证时 204 探测被 302 劫持 → 登录页可达 → POST login.php 按方言应答。
     端口占用/无权限 → 返回 None（用例 SKIP，保持测试零副作用承诺）。"""
     import http.server
@@ -1906,7 +1906,7 @@ def _sim_portal(dialect_body: str, dialect_ok: bool):
             else:
                 self._reply(404, b"")
     try:
-        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 80), H)
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", port), H)
     except OSError:
         return None
     threading.Thread(target=srv.serve_forever, daemon=True).start()
@@ -1973,6 +1973,106 @@ def t26_unknown_response_gets_detect_hint():
 check("模拟门户端到端三方言直驱", t26_sim_end_to_end_multi_dialect)
 check("模拟变体门户诚实失败", t26_sim_variant_rejects_honestly)
 check("无法判定响应提示跑 --detect", t26_unknown_response_gets_detect_hint)
+
+print("== 循环27：发布阻塞项（trouble-maker P1 三件）==")
+
+
+def t27_server_port_unit():
+    """_server_target：带端口 server 解析 (host, port)；缺省按 scheme 80/443。"""
+    from keeper import _server_target as T
+    assert T("http://p.example.edu:8080") == ("p.example.edu", 8080)
+    assert T("https://p.example.edu") == ("p.example.edu", 443)
+    assert T("http://p.example.edu") == ("p.example.edu", 80)
+    assert T("p.example.edu") == ("p.example.edu", 443)   # 无 scheme → TLS 语义
+    assert T("http://h:abc") == ("h", 80)                 # 非法端口回落 scheme 缺省
+
+
+def t27_server_with_port_end_to_end():
+    """带端口的门户（如 http://portal:8080）端到端可登录（trouble-maker P1-3
+    端口死路：_raw_http 原先硬编码 80/443，自探测填回的带端口门户必死）。"""
+    import keeper as _k
+    sim = _sim_portal("{'success':true,'msg':'ok'}", True, port=8080)
+    if sim is None:
+        raise _Skip("127.0.0.1:8080 被占用，模拟门户用例跳过")
+    srv, seen = sim
+    try:
+        k = _k.Keeper(_cfg(server="http://127.0.0.1:8080", probe_ips="127.0.0.1",
+                           bind_ip="127.0.0.1", campus_dns="", interval="1"))
+        k.tick()
+        assert k.state == "online", f"带端口门户应可登录在线，实际 {k.state}"
+        assert any(p.startswith("POST /ac_portal/login.php") for p in seen["paths"]), seen["paths"]
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def t27_bad_numeric_config_survives():
+    """ini 数值键填非数字 → 构造不崩、回落默认（pythonw 下不能无声消失）。"""
+    import keeper as _k
+    k = _k.Keeper(_cfg(interval="abc"))
+    assert k.interval == 3.0, k.interval
+    k2 = _k.Keeper(_cfg(reject_backoff="xyz", portal_down_wait="12"))
+    assert k2.portal_down_wait == 12.0, k2.portal_down_wait
+    assert k2.reject_backoff == 600.0, k2.reject_backoff
+    k3 = _k.Keeper(_cfg(login_timeout="abc"))
+    assert k3.login_timeout == max(6.0, 2 * k3.probe_timeout), k3.login_timeout
+
+
+def t27_plaintext_degradation_preserved():
+    """keyring 降级（明文遗留）场景：保存设置/留空密码保存，明文必须原样保留
+    （trouble-maker P1-1：_disk_values 曾无条件改写 <keyring> 占位 → 重启丢凭据）。"""
+    import secrets
+    import app_main
+    import keeper as _k
+    import shell.keeper_paths as _kp
+    import tempfile
+    plain = "plain-" + secrets.token_urlsafe(9)
+    tmp = Path(tempfile.mkdtemp()) / "config.ini"
+    tmp.write_text(f"[keeper]\nusername = u\npassword = {plain}\n", encoding="utf-8")
+    old_cfg, old_p = _km.CONFIG_FILE, _kp.CONFIG_FILE
+    _km.CONFIG_FILE, _kp.CONFIG_FILE = tmp, tmp
+    try:
+        live = dict(_k.DEFAULTS, username="u", password=plain,
+                    server="https://portal.example.edu")
+        f = app_main.KeeperFacade(_k.Keeper(live))
+        f.save_settings({"interval": "9"})
+        text = tmp.read_text(encoding="utf-8")
+        assert plain in text, "明文降级下保存设置不得改写密码行"
+        assert "<keyring>" not in text, "明文遗留不得被换成占位符"
+        f.save_credentials("u", "", "https://portal.example.edu")
+        text = tmp.read_text(encoding="utf-8")
+        assert plain in text, "留空密码保存凭据也不得改写明文"
+    finally:
+        _km.CONFIG_FILE, _kp.CONFIG_FILE = old_cfg, old_p
+
+
+def t27_save_config_never_writes_response_keys():
+    """save_config 是唯一写盘点：任何旁路（明文迁移/SetupFacade 全量回写）
+    都不得把 response.* 合并键写进 [keeper] 段（trouble-maker P2-5 根修）。"""
+    import keeper as _k
+    import shell.keeper_paths as _kp
+    import tempfile
+    tmp = Path(tempfile.mkdtemp()) / "config.ini"
+    tmp.write_text("[keeper]\nusername = u\npassword = <keyring>\n"
+                   "[response]\nsuccess_marks = authed_ok\n", encoding="utf-8")
+    old_cfg, old_p = _km.CONFIG_FILE, _kp.CONFIG_FILE
+    _km.CONFIG_FILE, _kp.CONFIG_FILE = tmp, tmp
+    try:
+        cfg = _k.load_config()          # 含 response.success_marks 合并键
+        cfg.update({"interval": "9"})
+        _k.save_config(cfg)             # 全量回写（明文迁移/SetupFacade 同款）
+        keeper_section = tmp.read_text(encoding="utf-8").split("[response]")[0]
+        assert "response." not in keeper_section, "response.* 不得进 [keeper] 段"
+        assert "[response]" in tmp.read_text(encoding="utf-8"), "[response] 段必须保留"
+    finally:
+        _km.CONFIG_FILE, _kp.CONFIG_FILE = old_cfg, old_p
+
+
+check("server 端口解析", t27_server_port_unit)
+check("带端口门户端到端", t27_server_with_port_end_to_end)
+check("非法数值配置不崩", t27_bad_numeric_config_survives)
+check("明文降级不被占位覆盖", t27_plaintext_degradation_preserved)
+check("save_config 段隔离根修", t27_save_config_never_writes_response_keys)
 
 print(f"\n结果: PASS={len(PASS)} FAIL={len(FAIL)} SKIP={len(SKIP)}"
       + ("（真实门户项未启用）" if not LIVE and SKIP else ""))
