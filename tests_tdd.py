@@ -393,6 +393,8 @@ def t10_log_window_smart_follow():
         win = LogWindow(root, tmp)
         win.attributes("-alpha", 0.0)  # 映射获得真实几何但不闪现（withdrawn 无分配）
         win.update()
+        # 打开必须停在最新（底部）——see() 在映射前会被 Tk 丢弃，须 MapEvent 后补
+        assert win._at_bottom(), "日志窗打开应停在最新行"
         # 定位到底部 = 跟随态
         win._text.yview_moveto(1.0)
         win.update()

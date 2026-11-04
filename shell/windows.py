@@ -127,6 +127,13 @@ class LogWindow(tk.Toplevel):
         self._after_id = None
         self.refresh()
         self._schedule()
+        # 打开必停在最新：see() 在窗口映射前会被 Tk 丢弃（实测 2026-11-04
+        # 截图停在最旧行），映射事件后补一次并解绑（一次性）。
+        self.bind("<Map>", self._land_at_bottom, add="+")
+
+    def _land_at_bottom(self, _event) -> None:
+        self._text.see("end")
+        self.unbind("<Map>")
 
     def _style(self) -> None:
         """行首级别着色：WARNING 描边黄、ERROR 红、DEBUG 灰（看一眼定位异常）。"""
