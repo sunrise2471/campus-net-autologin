@@ -765,18 +765,35 @@ class Tray:
 
 # ---------------- 入口 ----------------
 
+_lock_fh = None  # 持有句柄直到进程退出；进程死亡（含强杀）时 OS 自动释放锁
+
+
 def acquire_single_instance() -> bool:
-    """单实例互斥：锁文件占用时退出，防止自启+手动双开互踢形成重连风暴。"""
-    lock = BASE_DIR / "keeper.lock"
+    """单实例互斥：OS 级文件锁（msvcrt/flock），防自启+手动双开互踢。
+
+    2026-11-04 实测教训：旧实现用"文件存在"判断，进程被强杀后残留锁永久
+    阻塞重启。改用 OS 建议锁——持有文件句柄即持锁，进程无论怎么死 OS 都释放。
+    """
+    global _lock_fh
+    lock_path = BASE_DIR / "keeper.lock"
+    fh = None
     try:
-        if lock.exists():
-            return False
-        lock.write_text(str(os.getpid()), encoding="ascii")
-        # O_EXCL 语义由上面的 exists 检查 + 原子写近似；退出时由 atexit 清理
-        import atexit
-        atexit.register(lambda: lock.unlink(missing_ok=True))
+        fh = open(lock_path, "a+")
+        fh.seek(0)
+        if os.name == "nt":
+            import msvcrt
+            msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        _lock_fh = fh
         return True
     except OSError:
+        if fh is not None:
+            try:
+                fh.close()
+            except OSError:
+                pass
         return False
 
 

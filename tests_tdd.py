@@ -218,5 +218,36 @@ def t6_build_command_no_shell_injection():
 check("出包命令含防误报措施", t6_build_command_anti_false_positive)
 check("出包命令为参数列表", t6_build_command_no_shell_injection)
 
+print("== 循环7：单实例 OS 锁（强杀可重夺）==")
+
+
+def t7_lock_is_exclusive_across_processes():
+    """子进程持锁期间，本进程 acquire 应失败；子进程被强杀后应能重夺。"""
+    import time
+    holder = subprocess.Popen(
+        [sys.executable, "-c",
+         "import sys; sys.path.insert(0, %r); import keeper; "
+         "assert keeper.acquire_single_instance(); "
+         "import time; time.sleep(60)" % str(ROOT)],
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    time.sleep(1.5)  # 等子进程拿到锁
+    # 子进程活着时，本进程应抢不到锁
+    _km._lock_fh = None  # 清本进程句柄缓存以重测
+    got_while_alive = _km.acquire_single_instance()
+    if _km._lock_fh:
+        _km._lock_fh.close(); _km._lock_fh = None
+    # 强杀子进程（模拟崩溃/任务管理器结束）
+    holder.kill(); holder.wait(timeout=10)
+    time.sleep(0.5)
+    # 强杀后 OS 释放锁，应能重夺
+    got_after_kill = _km.acquire_single_instance()
+    if _km._lock_fh:
+        _km._lock_fh.close(); _km._lock_fh = None
+    assert got_while_alive is False, "子进程持锁时不应抢到"
+    assert got_after_kill is True, "强杀后锁应被 OS 释放、可重夺"
+
+
+check("单实例锁跨进程互斥 + 强杀可重夺", t7_lock_is_exclusive_across_processes)
+
 print(f"\n结果: PASS={len(PASS)} FAIL={len(FAIL)}")
 sys.exit(1 if FAIL else 0)
