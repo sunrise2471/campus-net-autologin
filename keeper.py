@@ -461,21 +461,21 @@ class Keeper:
     def fetch_flux(self) -> dict:
         """查流量：POST userflux 并解析 HTML 表格（正则替代 bs4，少一个依赖）。
 
-        加锁：托盘回调线程与 keeper 线程并发访问 session，requests.Session
-        非线程安全（官方文档明示）。
+        物理栈钉 IP 直连（2026-11-04 实测：userflux 按**源 IP** 识别会话，
+        无需 cookie——TUN 下绑定源 session 的 DNS 会失败，故走裸 socket）。
         """
-        try:
-            with self.net_lock:
-                # 实测 userflux 偶发 >3s（2026-11-04 01:20 日志），非探测路径，放宽超时
-                r = self.session.post(self.cfg["server"] + "/ac_portal/userflux",
-                                      headers=self._headers(),
-                                      timeout=max(8.0, self.probe_timeout * 2))
-        except requests.RequestException as exc:
-            return {"错误": f"请求异常: {exc}"}
-        r.encoding = "utf-8"
+        host, ip = self._portal_target()
+        status, text = physical_http(
+            host, ip, "/ac_portal/userflux", method="POST",
+            headers={"Content-Type": "application/x-www-form-urlencoded",
+                     **self._headers()},
+            bind_ip=self.bind_ip, use_tls=True,
+            timeout=max(8.0, self.probe_timeout * 2))
+        if status == 0:
+            return {"错误": f"请求异常: {text}"}
         rows = re.findall(
             r"<tr[^>]*>\s*<td[^>]*>(.*?)</td>\s*<td[^>]*>(.*?)</td>\s*</tr>",
-            r.text, re.S)
+            text, re.S)
         data = {}
         for raw_k, raw_v in rows:
             k = re.sub(r"<[^>]+>", "", raw_k).replace("：", "").strip()
@@ -487,20 +487,27 @@ class Keeper:
     def clash_recover(self) -> None:
         """恢复成功后联动 mihomo API：flush fake-ip 缓存、清理死连接（静默失败）。
 
-        mihomo 是 Clash 系内核（FlClash/Clash Verge/CFW 等）的通用官方接口，
-        覆盖 TUN/系统代理两种模式；不开启此功能时代理软件靠自身心跳恢复。
+        可选增强（默认关）：mihomo 外部控制器多数用户不开，不配即靠代理软件
+        自身心跳恢复（通用主路径）。安全边界：仅接受 http://127.0.0.1 /
+        http://localhost / http://[::1] 形态（本机 loopback），其余一律拒绝
+        ——既是 SSRF 防线，也符合"控制器就该在本机"的部署事实。
         """
         api = str(self.cfg.get("clash_api_url", "")).strip()
         if not api:
             return
-        api = api.rstrip("/")
+        from urllib.parse import urlparse
+        u = urlparse(api)
+        if u.scheme != "http" or u.hostname not in ("127.0.0.1", "localhost", "::1"):
+            self.log.warning("clash_api_url 仅支持本机 http://127.0.0.1[:port]，已忽略: %s", api)
+            return
+        base = f"http://127.0.0.1:{u.port or 9090}"
         headers = {}
         secret = str(self.cfg.get("clash_api_secret", "")).strip()
         if secret:
             headers["Authorization"] = f"Bearer {secret}"
         try:
-            r1 = self.session.post(api + "/cache/fakeip/flush", timeout=2, headers=headers)
-            r2 = self.session.delete(api + "/connections", timeout=2, headers=headers)
+            r1 = requests.post(base + "/cache/fakeip/flush", timeout=2, headers=headers)
+            r2 = requests.delete(base + "/connections", timeout=2, headers=headers)
             if r1.status_code < 400 and r2.status_code < 400:
                 self.log.info("已通知 Clash 内核清理 fake-ip 与死连接")
             else:
