@@ -54,6 +54,10 @@ class Kernel(Protocol):
         """向导"保存并立即测试"：用给定凭据试登录一次，返回 (成功, 人话消息)。"""
         ...
 
+    def detect_portal(self) -> str:
+        """自动探测校园门户基址（未认证劫持页）；探测不到返回 ""。"""
+        ...
+
 
 class MockKernel:
     """外壳开发的假内核：状态自动轮换，无需网络。"""
@@ -109,3 +113,6 @@ class MockKernel:
 
     def test_credentials(self, username: str, password: str, server: str) -> tuple[bool, str]:
         return True, "演示环境：凭据校验通过"
+
+    def detect_portal(self) -> str:
+        return "http://1.1.1.2"

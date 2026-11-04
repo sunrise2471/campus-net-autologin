@@ -10,11 +10,13 @@
 """
 from __future__ import annotations
 
+import queue
+import threading
 import tkinter as tk
 from tkinter import messagebox, ttk
 
 from .kernel_api import STATE_COLORS, STATE_LABELS  # noqa: E402
-from .keeper_paths import LOG_FILE as keeper_log_path  # noqa: E402
+from .keeper_paths import LOG_FILE  # noqa: E402
 from .theme import (BG, PANEL, PANEL_EDGE, FG, FG_DIM,  # noqa: E402
                     MONO, DISPLAY, DISPLAY_BOLD, DISPLAY_SMALL)
 
@@ -26,6 +28,7 @@ class Shell(tk.Tk):
         super().__init__()
         self.kernel = kernel
         self.desk = desk
+        self._detect_q: queue.Queue = queue.Queue()
         self._last_state = None
         self.title("campus-net-autologin")
         self.configure(bg=BG)
@@ -76,8 +79,14 @@ class Shell(tk.Tk):
         self._labeled(form, "账号", "e_user", 0)
         self._labeled(form, "密码", "e_pwd", 1, show="•")
         self._labeled(form, "服务器", "e_server", 2)
+        self._button(form, "自动检测", self._auto_detect).grid(
+            row=2, column=2, padx=(0, 12), pady=4)
+        self._detect_hint = tk.Label(form, text="", font=DISPLAY_SMALL, bg=BG,
+                                     fg=FG_DIM, anchor="w")
+        self._detect_hint.grid(row=3, column=0, columnspan=3, sticky="ew",
+                               padx=12, pady=(0, 2))
         row = tk.Frame(form, bg=BG)
-        row.grid(row=3, column=0, columnspan=2, sticky="ew", padx=12, pady=(2, 12))
+        row.grid(row=4, column=0, columnspan=3, sticky="ew", padx=12, pady=(2, 12))
         self._button(row, "保存并立即测试", self._on_save_test).pack(
             side="left", expand=True, fill="x", padx=(0, 6))
         self._button(row, "打开日志", self._on_log).pack(
@@ -107,14 +116,38 @@ class Shell(tk.Tk):
 
     def _enter_wizard(self):
         self._banner = tk.Label(
-            self, text="首次配置：填写下方账号 → 保存并立即测试，通过后自动开始守护",
-            font=DISPLAY, bg="#7a4f01", fg="#ffe9c2", anchor="w", padx=14, pady=8)
+            self, text="首次配置：只需填账号和密码，服务器会自动探测；\n"
+                       "探测不回来点\"自动检测\"重试，或手动填写。",
+            font=DISPLAY, bg="#7a4f01", fg="#ffe9c2", anchor="w", padx=14, pady=8,
+            justify="left")
         self._banner.pack(fill="x", padx=20, pady=(20, 0), before=self.btns)
         self.card.pack_forget()          # 向导期隐藏状态仪表（还没有守护）
         self.telemetry.pack_forget()
         self.e_server.delete(0, "end")
         self.e_server.insert(0, "https://a.stu.edu.cn")  # 文档默认值
         self.e_user.focus_set()
+        self._auto_detect()              # 少填：门户地址自动探测（未认证劫持页自报）
+
+    def _auto_detect(self) -> None:
+        """后台线程探测门户，结果经队列回 Tk 线程（跨线程不碰控件）。"""
+        self._detect_hint.config(text="正在自动探测校园门户…", fg=FG_DIM)
+
+        def worker():
+            try:
+                got = self.kernel.detect_portal()
+            except Exception:  # noqa: BLE001 探测失败不阻塞手填
+                got = ""
+            self._detect_q.put(got)
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _apply_detect(self, got: str) -> None:
+        if got:
+            self.e_server.delete(0, "end")
+            self.e_server.insert(0, got)
+            self._detect_hint.config(text=f"已探测到门户：{got}", fg="#7dc98f")
+        else:
+            self._detect_hint.config(
+                text="没探测到（可能已登录或不在校园网），请手动填写", fg="#e8c24a")
 
     def _exit_wizard(self):
         if self._banner is not None:
@@ -127,6 +160,11 @@ class Shell(tk.Tk):
     # ---------------- 状态渲染（克制动效：仅切换时一次颜色过渡） ----------------
 
     def _poll(self):
+        try:  # 回收后台探测结果（仅 Tk 线程改控件）
+            while True:
+                self._apply_detect(self._detect_q.get_nowait())
+        except queue.Empty:
+            pass
         snap = self.kernel.snapshot()
         state = snap["state"]
         color = STATE_COLORS.get(state, FG_DIM)
@@ -189,9 +227,9 @@ class Shell(tk.Tk):
 
     def _on_log(self):
         if self.desk is not None:
-            self.desk.post("log", path=keeper_log_path())
+            self.desk.post("log", path=LOG_FILE)
             return
-        log = keeper_log_path()
+        log = LOG_FILE
         try:
             import os
             if os.name == "nt":

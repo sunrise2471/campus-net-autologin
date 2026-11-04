@@ -259,14 +259,15 @@ def physical_http(host: str, ip: str, path: str = "/", method: str = "GET",
     return status, resp_body
 
 
-def detect_portal(probe_ips: str = "", bind_ip: str = "", timeout: float = 4.0,
-                  login_page: str = "", _http=None) -> str:
+def detect_portal(probe_ips: str = "", bind_ip: str = "", campus_dns: str = "",
+                  timeout: float = 4.0, login_page: str = "", _http=None) -> str:
     """校园网免填探测：未认证时公网请求被门户 302 劫持，Location 自报门户地址。
 
     两道防线后才返回（凭据绝不在此链路发送，全程无凭据 GET）：
     1) parse_portal_location 拒绝非 http/https、环回、localhost、链路本地；
     2) GET 门户登录页验证 ac_portal/pwdLogin 指纹——钓鱼/路由器劫持页
        过不了这关，宁缺毋滥返回 ""（已登录/不在校园网时同样返回 ""）。
+    门户是域名形态时用 campus_dns 解析（系统 DNS 可能被 TUN 劫持）。
     """
     _http = _http or _raw_http
     ips = [x.strip() for x in (probe_ips or DEFAULTS["probe_ips"]).split(",") if x.strip()]
@@ -282,7 +283,14 @@ def detect_portal(probe_ips: str = "", bind_ip: str = "", timeout: float = 4.0,
         from urllib.parse import urlparse
         u = urlparse(base)
         phost = u.hostname
-        st2, _, body2 = _http(phost, phost, lp, bind_ip=bind_ip,
+        if phost.replace(".", "").isdigit():
+            pip = phost
+        else:
+            pip = campus_dns_resolve(phost, campus_dns or DEFAULTS["campus_dns"],
+                                     bind_ip, timeout)
+        if not pip:
+            continue
+        st2, _, body2 = _http(phost, pip, lp, bind_ip=bind_ip,
                               timeout=timeout, use_tls=(u.scheme == "https"))
         if st2 and ("ac_portal" in body2 or "pwdLogin" in body2):
             return base

@@ -50,6 +50,12 @@ class KeeperFacade:
                                   self.k.cfg.get("campus_dns", ""),
                                   str(self.k.cfg.get("ssl_verify", "false")).lower() == "true")
 
+    def detect_portal(self) -> str:
+        from keeper import detect_portal
+        return detect_portal(bind_ip=self.k.bind_ip,
+                             campus_dns=str(self.k.cfg.get("campus_dns", "")),
+                             login_page=str(self.k.cfg.get("login_page", "")))
+
     def save_credentials(self, username: str, password: str, server: str) -> None:
         from shell.credentials import save_password
         save_password(username, password)
@@ -80,6 +86,10 @@ class SetupFacade:
 
     def test_credentials(self, username: str, password: str, server: str) -> tuple[bool, str]:
         return Keeper.probe_login(server, username, password)
+
+    def detect_portal(self) -> str:
+        from keeper import detect_portal
+        return detect_portal()
 
     def save_credentials(self, username: str, password: str, server: str) -> None:
         from shell.credentials import save_password

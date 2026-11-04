@@ -616,5 +616,103 @@ def t12_lan_probe_derived_from_dns():
 
 check("内网探测地址按 DNS 网段推导", t12_lan_probe_derived_from_dns)
 
+print("== 循环13：向导自动探测（少填：服务器不用手打）==")
+
+
+def t13_wizard_auto_detect():
+    """向导打开即自动探测门户并填入服务器字段；表单含"自动检测"重试按钮。"""
+    import time
+    from shell.app import Shell
+
+    class K:
+        needs_setup = True
+
+        def snapshot(self):
+            return {"state": "starting", "detail": "", "interval": 3, "reject_remaining": 0}
+
+        def fetch_flux(self):
+            return {}
+
+        def force_reconnect(self): ...
+        def on_change(self, cb): ...
+        def save_credentials(self, *a): ...
+        def test_credentials(self, *a):
+            return True, "ok"
+
+        def detect_portal(self):
+            return "http://1.1.1.2"
+
+    win = Shell(K())
+    try:
+        deadline = time.time() + 10
+        got = ""
+        while time.time() < deadline:
+            win.update()
+            got = win.e_server.get()
+            if got == "http://1.1.1.2":
+                break
+            time.sleep(0.05)
+        assert got == "http://1.1.1.2", f"服务器应自动填入探测到的门户，实际 {got!r}"
+        # 重试按钮存在
+        found = []
+
+        def walk(w):
+            for c in w.winfo_children():
+                if isinstance(c, __import__("tkinter").Button) and \
+                        "自动检测" in c.cget("text"):
+                    found.append(c)
+                walk(c)
+        walk(win)
+        assert found, "向导应有'自动检测'按钮供手动重试"
+    finally:
+        win.destroy()
+
+
+check("向导自动探测填服务器+重试按钮", t13_wizard_auto_detect)
+
+
+def t13_panel_log_button_posts_path():
+    """面板"打开日志"必须真的把日志路径 post 给 Desk（P0-2 回归：曾因把
+    Path 常量当函数调，点击即 TypeError，且 pythonw 下完全静默）。"""
+    from shell.app import Shell
+    from shell.desk import Desk
+
+    class K:
+        needs_setup = False
+
+        def snapshot(self):
+            return {"state": "online", "detail": "", "interval": 3, "reject_remaining": 0}
+
+        def fetch_flux(self):
+            return {}
+
+        def force_reconnect(self): ...
+        def on_change(self, cb): ...
+        def save_credentials(self, *a): ...
+        def test_credentials(self, *a):
+            return True, "ok"
+
+        def detect_portal(self):
+            return ""
+
+    desk = Desk()
+    desk.start()
+    win = None
+    try:
+        win = Shell(K(), desk=desk)
+        win._on_log()  # 不得抛 TypeError
+        ok = _wait_for(lambda: desk.log_window is not None, timeout=20.0)
+        assert ok, "面板打开日志应在 Desk 弹出日志窗"
+    finally:
+        if win is not None:
+            try:
+                win.destroy()
+            except Exception:  # noqa: BLE001
+                pass
+        desk.stop()
+
+
+check("面板打开日志按钮真实可用", t13_panel_log_button_posts_path)
+
 print(f"\n结果: PASS={len(PASS)} FAIL={len(FAIL)}")
 sys.exit(1 if FAIL else 0)
