@@ -182,8 +182,7 @@ class Shell(tk.Tk):
         self._banner.pack(fill="x", padx=20, pady=(20, 0), before=self.btns)
         self.card.pack_forget()          # 向导期隐藏状态仪表（还没有守护）
         self.telemetry.pack_forget()
-        self.e_server.delete(0, "end")
-        self.e_server.insert(0, "https://a.stu.edu.cn")  # 文档默认值
+        self.e_server.delete(0, "end")   # 不预填任何学校域名：靠自动探测/手填
         self.e_user.focus_set()
         self._auto_detect()              # 少填：门户地址自动探测（未认证劫持页自报）
 

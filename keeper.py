@@ -2,8 +2,8 @@
 # -*- coding: utf-8 -*-
 """campus-net-autologin — ac_portal 系校园网自动掉线检测与自动重连守护。
 
-适用：登录接口为 {server}/ac_portal/login.php、表单 opr=pwdLogin 的校园网
-（华为系 ac_portal 门户；默认配置为汕头大学 a.stu.edu.cn）。
+适用：华为系 ac_portal 门户（登录接口/表单/响应可在 config.ini 配置）。
+默认值不绑定任何学校：server 由向导探测或手填，campus_dns 留空走系统 DNS。
 
 掉线检测（三层防误判）：公网 204 探测 → 认证服务器存活确认 → 登录响应二次校验。
 被拒（额度用尽/密码错）→ 记录原因并单独长退避，不空转。
@@ -56,8 +56,13 @@ BASE_DIR = _data_dir()
 CONFIG_FILE: Path = BASE_DIR / "config.ini"
 LOG_FILE: Path = BASE_DIR / "keeper.log"
 
+# 通用默认值：不绑定任何具体学校。server 留空由向导自动探测/手填，
+# campus_dns 留空时解析走系统 DNS（异校零配置可用），锚点用公共 DNS IP。
+# 各校差异一律走 config.ini / 面板，不再内置汕大地址。
+LAN_PROBE_FALLBACK = "223.5.5.5"  # 通用公网地址：仅用于 UDP connect 选路，不出包
+
 DEFAULTS = {
-    "server": "https://a.stu.edu.cn",
+    "server": "",
     "username": "",
     "password": "",
     "probe_timeout": "3",
@@ -71,7 +76,7 @@ DEFAULTS = {
     "clash_api_url": "",
     "clash_api_secret": "",
     "login_page": "/ac_portal/default/pc.html?tabs=pwd",
-    "campus_dns": "10.129.17.10",
+    "campus_dns": "",
     "probe_ips": "223.5.5.5,119.29.29.29",
     "user_agent": ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
                    "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"),
@@ -303,9 +308,8 @@ def detect_portal(probe_ips: str = "", bind_ip: str = "", campus_dns: str = "",
         if phost.replace(".", "").isdigit():
             pip = phost
         else:
-            pip = (campus_dns_resolve(phost, campus_dns or DEFAULTS["campus_dns"],
-                                      bind_ip, timeout)
-                   or system_dns_resolve(phost))  # 域名形态 Location 的 DNS 回退
+            pip = (campus_dns_resolve(phost, campus_dns, bind_ip, timeout)
+                   or system_dns_resolve(phost))  # 未配校园 DNS 时直接回退系统 DNS
         if not pip:
             continue
         st2, _, body2 = _http(phost, pip, lp, bind_ip=bind_ip,
@@ -315,12 +319,16 @@ def detect_portal(probe_ips: str = "", bind_ip: str = "", campus_dns: str = "",
     return ""
 
 
-def campus_dns_resolve(host: str, dns_ip: str = "10.129.17.10",
+def campus_dns_resolve(host: str, dns_ip: str = "",
                        bind_ip: str = "", timeout: float = 3.0) -> str:
     """用校园网 DNS 解析（UDP 53 直连，内网段不被 TUN 劫持）。
 
+    dns_ip 为空表示未配置校园 DNS：不发查询、直接返回空，交由调用方
+    回退系统 DNS（通用化：不内置任何学校的 DNS 地址）。
     审查 P2-25：回验事务 ID + 全程边界检查，畸形/串包应答一律拒绝。
     """
+    if not dns_ip:
+        return ""
     import secrets
     import struct
     qid = secrets.randbits(16)  # 事务 ID 须不可预测（防 DNS 应答伪造），CSPRNG
@@ -460,12 +468,12 @@ def system_dns_resolve(host: str) -> str:
 
 
 def lan_probe_address(campus_dns: str) -> str:
-    """物理栈选路探测地址：直接用 campus_dns 本身。
+    """物理栈选路探测地址：配置了 campus_dns 就直接用它本身。
 
-    UDP connect 不出包，仅让内核按路由表选"可达校园 DNS 的那张网卡"——
+    UDP connect 不出包，仅让内核按路由表选"可达该地址的那张网卡"——
     比 /16 段形态地址精确（/24 内网下 x.y.255.254 不在 on-link 范围，
-    会错选默认路由/TUN；2026-11-04 评估 P-3）。非 IPv4/未配置时回退
-    汕大默认段形态（兼容旧行为）。
+    会错选默认路由/TUN；2026-11-04 评估 P-3）。未配置/非 IPv4 时回退
+    通用公网地址（不是任何学校的专属段），选路由系统路由表决定。
     """
     import ipaddress
     try:
@@ -474,7 +482,7 @@ def lan_probe_address(campus_dns: str) -> str:
             return str(ip)
     except ValueError:
         pass
-    return "172.29.255.254"
+    return LAN_PROBE_FALLBACK
 
 
 def discover_physical_ip(campus_dns: str = "") -> str:
@@ -725,8 +733,6 @@ class Keeper:
 
         面板"测试凭据"用它，避免污染正在守护的 keeper 的 cfg/form 与并发登录。
         """
-        if not campus_dns:
-            campus_dns = DEFAULTS["campus_dns"]
         bind_ip = discover_physical_ip(campus_dns)
         host = server.split("//")[-1].strip("/")
         ip = host if host.replace(".", "").isdigit() else campus_dns_resolve(host, campus_dns, bind_ip)

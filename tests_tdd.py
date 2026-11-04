@@ -1024,12 +1024,14 @@ def t16_src_filter_covers_mihomo_default():
 def t16_lan_probe_is_dns_itself():
     """探测地址直接用 campus_dns 本身（UDP connect 不出包，选路精确到
     可达 DNS 的那张卡；旧 /16 推导在 /24 内网会选错默认路由）。
-    取代循环12的 /16 推导断言（评估 P-3：那是汕大 /16 观测的普适化）。"""
+    取代循环12的 /16 推导断言（评估 P-3：那是汕大 /16 观测的普适化）。
+    通用化后未配 DNS 回落通用公网地址（不再绑定汕大 172.29 段）。"""
+    import keeper as _k
     from keeper import lan_probe_address as L
     assert L("10.129.17.10") == "10.129.17.10"
     assert L("192.168.1.1") == "192.168.1.1"
-    assert L("") == "172.29.255.254"          # 未配置 → 汕大形态兜底
-    assert L("not-an-ip") == "172.29.255.254"
+    assert L("") == _k.LAN_PROBE_FALLBACK      # 未配置 → 通用公网地址
+    assert L("not-an-ip") == _k.LAN_PROBE_FALLBACK
 
 
 check("200 劫持页判离线", t16_probe_online_200_hijack)
@@ -1038,6 +1040,109 @@ check("英文 success 判成功", t16_parse_login_english_success)
 check("守护链路 DNS 回退", t16_portal_target_dns_fallback)
 check("源地址过滤覆盖 mihomo 段", t16_src_filter_covers_mihomo_default)
 check("探测地址=DNS 本身", t16_lan_probe_is_dns_itself)
+
+print("== 循环17：通用性 A（去汕大默认值）==")
+
+
+def t17_defaults_are_school_neutral():
+    """默认配置不得绑定汕大专属地址：server 预填、校园 DNS、门户 IP 均须通用。"""
+    from keeper import DEFAULTS
+    assert "stu.edu.cn" not in DEFAULTS["server"], "默认 server 不应预填汕大域名"
+    assert DEFAULTS["campus_dns"] == "", "未配校园 DNS 时应留空→走系统 DNS 回退"
+    assert "1.1.1.2" not in str(DEFAULTS.get("probe_ips", "")), "锚点不应写汕大门户 IP"
+
+
+def t17_lan_probe_no_stu_fallback():
+    """campus_dns 未配置时，选路探测地址须是通用公网地址而非汕大 172.29 段。"""
+    from keeper import lan_probe_address as L
+    v = L("")
+    assert not v.startswith("172.29."), f"空 DNS 不应回落到汕大段，实际 {v!r}"
+    assert v, "仍须返回一个可用于 UDP connect 选路的地址"
+
+
+def t17_probe_login_uses_system_dns_when_no_campus_dns():
+    """未配校园 DNS 时，凭据探针应走系统 DNS 解析用户填的 host（不回落汕大 DNS）。"""
+    import keeper as _k
+    seen = {}
+
+    def fake_resolve(host, dns_ip, bind_ip="", timeout=3.0):
+        seen["dns_ip"] = dns_ip
+        return ""
+
+    old_cdr, old_sdr, old_disc, old_http = (
+        _k.campus_dns_resolve, _k.system_dns_resolve,
+        _k.discover_physical_ip, _k.physical_http)
+    try:
+        _k.campus_dns_resolve = fake_resolve
+        _k.system_dns_resolve = lambda h: "203.0.113.9"
+        _k.discover_physical_ip = lambda dns="": "192.0.2.7"
+        _k.physical_http = lambda *a, **kw: (200, "{'success':true}")
+        ok, _ = _k.Keeper.probe_login("https://portal.example.edu", "u", "p",
+                                      campus_dns="", ssl_verify=False)
+        assert ok is True
+        assert seen.get("dns_ip", "") == "", \
+            f"campus_dns 为空不应回落到任何学校专属 DNS，实际 {seen.get('dns_ip')!r}"
+    finally:
+        _k.campus_dns_resolve, _k.system_dns_resolve = old_cdr, old_sdr
+        _k.discover_physical_ip, _k.physical_http = old_disc, old_http
+
+
+def t17_wizard_does_not_prefill_stu_url():
+    """首配向导初始服务器框不得预填任何学校域名（由自动探测/手填决定）。"""
+    import tkinter as tk
+    from shell.app import Shell
+
+    class K:
+        needs_setup = True
+        def snapshot(self):
+            return {"state": "starting", "detail": "", "interval": 3, "reject_remaining": 0}
+        def fetch_flux(self): return {}
+        def force_reconnect(self): ...
+        def on_change(self, cb): ...
+        def save_credentials(self, *a): ...
+        def test_credentials(self, *a): return True, "ok"
+        def detect_portal(self): return ""   # 探测不到，保持初始态
+        def get_settings(self): return {}
+        def save_settings(self, v): ...
+
+    try:
+        win = Shell(K())
+    except tk.TclError:
+        raise _Skip("无桌面会话，向导 UI 用例不适用")
+    try:
+        val = win.e_server.get()
+        assert "stu.edu.cn" not in val, f"向导不应预填汕大域名，实际 {val!r}"
+    finally:
+        win.destroy()
+
+
+def t17_campus_dns_resolve_empty_does_not_send():
+    """campus_dns 为空时不得向任何写死学校 DNS 发包（应直接走系统 DNS 回退）。"""
+    import keeper as _k
+    sent = []
+    old_socket = _k.socket.socket
+
+    class FakeSock:
+        def settimeout(self, *a): ...
+        def bind(self, *a): ...
+        def sendto(self, q, addr): sent.append(addr)
+        def recvfrom(self, *a): raise OSError("no dns")
+        def close(self): ...
+
+    try:
+        _k.socket.socket = lambda *a, **kw: FakeSock()
+        r = _k.campus_dns_resolve("portal.example.edu", "", "192.0.2.7")
+        assert r == ""
+        assert not sent, f"空 DNS 不应发起校园 DNS 查询，实际发往 {sent!r}"
+    finally:
+        _k.socket.socket = old_socket
+
+
+check("默认值不含汕大专属地址", t17_defaults_are_school_neutral)
+check("空 DNS 选路不回落汕大段", t17_lan_probe_no_stu_fallback)
+check("凭据探针无校园 DNS 走系统 DNS", t17_probe_login_uses_system_dns_when_no_campus_dns)
+check("向导不预填汕大域名", t17_wizard_does_not_prefill_stu_url)
+check("空校园 DNS 不发包", t17_campus_dns_resolve_empty_does_not_send)
 
 print(f"\n结果: PASS={len(PASS)} FAIL={len(FAIL)} SKIP={len(SKIP)}"
       + ("（真实门户项未启用）" if not LIVE and SKIP else ""))
