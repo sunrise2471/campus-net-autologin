@@ -17,7 +17,21 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from keeper import (Keeper, load_config, ensure_config, setup_logging,  # noqa: E402
-                    acquire_single_instance, save_config, LOG_FILE)
+                    acquire_single_instance, save_config, LOG_FILE, CONFIG_FILE)
+
+
+def _store_password(user: str, pwd: str) -> str:
+    """密码进 keyring；不可用则明文降级并**日志告警**（README 承诺，P1-4：
+    旧实现静默 pass，明文躺 ini 无人知晓）。返回应写入 ini 的值。"""
+    from shell.credentials import save_password, PLACEHOLDER
+    log = logging.getLogger("keeper")
+    try:
+        save_password(user, pwd)
+        return PLACEHOLDER
+    except Exception as exc:  # noqa: BLE001 keyring 后端异常（域机/精简系统）
+        log.warning("keyring 不可用（%s），密码以明文暂存 %s ——修复凭据管理器后"
+                    "重新保存即可", exc, CONFIG_FILE)
+        return pwd
 
 
 class KeeperFacade:
@@ -57,10 +71,9 @@ class KeeperFacade:
                              login_page=str(self.k.cfg.get("login_page", "")))
 
     def save_credentials(self, username: str, password: str, server: str) -> None:
-        from shell.credentials import save_password
-        save_password(username, password)
+        stored = _store_password(username, password)
         k = self.k
-        k.cfg.update({"username": username, "server": server, "password": "<keyring>"})
+        k.cfg.update({"username": username, "server": server, "password": stored})
         k.form = {**k.form, "userName": username, "pwd": password}
         save_config(k.cfg)  # 增量写，保留 [form]（审查 P1-10）
         k.request_reconnect()  # 改完立即用新凭据重连（审查 P1-14）
@@ -92,10 +105,9 @@ class SetupFacade:
         return detect_portal()
 
     def save_credentials(self, username: str, password: str, server: str) -> None:
-        from shell.credentials import save_password
-        save_password(username, password)
+        stored = _store_password(username, password)
         cfg = load_config()  # 增量：基于现有配置改，不重建（审查 P1-11）
-        cfg.update({"username": username, "server": server, "password": "<keyring>"})
+        cfg.update({"username": username, "server": server, "password": stored})
         save_config(cfg)
 
 
@@ -157,8 +169,10 @@ def _effective_config():
             save_password(user, pwd)
             cfg["password"] = "<keyring>"
             save_config(cfg)
-        except Exception:  # noqa: BLE001 keyring 不可用则保留明文，仍可用
-            pass
+        except Exception as exc:  # noqa: BLE001 keyring 不可用则保留明文，仍可用
+            logging.getLogger("keeper").warning(
+                "keyring 不可用（%s），密码暂以明文存于 %s ——修复后重新保存凭据即可",
+                exc, CONFIG_FILE)
     return cfg, bool(user and cfg.get("password"))
 
 

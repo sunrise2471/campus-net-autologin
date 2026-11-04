@@ -2,6 +2,8 @@
 """TDD 循环测试：行为级，经公共接口（不 mock 内部件）。
 
 python -I tests_tdd.py   → 全绿 = 产品行为契约成立
+涉及真实门户/真实注册表的用例默认 SKIP（开源后任何人跑测试零副作用）；
+本机验收时设环境变量 CNA_LIVE_TESTS=1 开启真实网络项。
 """
 import importlib
 import subprocess
@@ -13,8 +15,20 @@ ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "shell"))
 
+LIVE = os.environ.get("CNA_LIVE_TESTS") == "1"
+
 PASS = []
 FAIL = []
+SKIP = []
+
+
+class _Skip(Exception):
+    pass
+
+
+def require_live():
+    if not LIVE:
+        raise _Skip("真实门户用例，默认跳过（CNA_LIVE_TESTS=1 开启）")
 
 
 def check(name, fn):
@@ -22,6 +36,9 @@ def check(name, fn):
         fn()
         PASS.append(name)
         print(f"  PASS {name}")
+    except _Skip as s:
+        SKIP.append(name)
+        print(f"  SKIP {name}: {s}")
     except Exception as exc:  # noqa: BLE001
         FAIL.append((name, exc))
         print(f"  FAIL {name}: {exc.__class__.__name__}: {exc}")
@@ -56,9 +73,14 @@ def t2_autostart_module():
 
 
 def t2_autostart_roundtrip():
-    """注册→命令指向 app_main→is_enabled 真→注销→假（验证命令正确性非仅存在）。"""
+    """注册→命令指向 app_main→is_enabled 真→注销→假。
+
+    真实注册表操作但零副作用：先快照原值，测完原样恢复（trouble-maker
+    P1-12：旧版测完直接留空，用户开着自启跑一次测试就被静默关掉）。
+    """
     import autostart
-    autostart.unregister()  # 先清场
+    saved = autostart.current_command()
+    autostart.unregister()  # 清场
     try:
         assert autostart.register(), "注册应成功"
         assert autostart.is_enabled(), "注册后应查询到"
@@ -67,11 +89,20 @@ def t2_autostart_roundtrip():
         assert '"' in cmd, f"路径须加引号防空格，实际: {cmd}"
     finally:
         autostart.unregister()
-    assert not autostart.is_enabled(), "注销后不应再查询到"
+        if saved:  # 原样恢复用户此前的自启配置
+            import winreg
+            try:
+                with winreg.OpenKey(winreg.HKEY_CURRENT_USER, autostart.RUN_KEY,
+                                    0, winreg.KEY_SET_VALUE) as key:
+                    winreg.SetValueEx(key, autostart.VALUE_NAME, 0,
+                                      winreg.REG_SZ, saved)
+            except OSError:
+                pass
+    assert not autostart.is_enabled() or saved, "注销后不应再查询到（除非原本就有）"
 
 
 check("autostart 三操作接口", t2_autostart_module)
-check("注册/注销往返（真实 schtasks）", t2_autostart_roundtrip)
+check("注册/注销往返（真实注册表，测后恢复原值）", t2_autostart_roundtrip)
 
 print("== 循环3：托盘菜单集成 ==")
 
@@ -141,14 +172,20 @@ import keeper as _km
 
 
 def _with_temp_config(fn):
-    """把 CONFIG_FILE 指向临时目录执行 fn（隔离真实配置，测公共行为）。"""
+    """把两份 CONFIG_FILE 绑定（keeper + keeper_paths）一起指向临时文件，
+    执行 fn（隔离真实配置，测公共行为；trouble-maker P1-11：旧版只 patch
+    keeper 侧，credentials 侧仍读写 %LOCALAPPDATA% 真实配置）。"""
     tmp = Path(tempfile.mkdtemp()) / "config.ini"
+    import shell.keeper_paths as _kp
     old = _km.CONFIG_FILE
+    old_p = _kp.CONFIG_FILE
     _km.CONFIG_FILE = tmp
+    _kp.CONFIG_FILE = tmp
     try:
         return fn(tmp)
     finally:
         _km.CONFIG_FILE = old
+        _kp.CONFIG_FILE = old_p
 
 
 def t5_wizard_generates_config():
@@ -287,9 +324,12 @@ print("== 循环9：向导保存→凭据就绪→可启动 ==")
 def t9_setup_facade_enables_startup():
     """SetupFacade 保存后，_effective_config 应判 ready（向导→守护启动链，审查 P0-2）。"""
     import app_main
+    import shell.keeper_paths as _kp
     tmp = Path(tempfile.mkdtemp()) / "config.ini"
     old_cfg = _km.CONFIG_FILE
+    old_p = _kp.CONFIG_FILE
     _km.CONFIG_FILE = tmp
+    _kp.CONFIG_FILE = tmp  # credentials 侧同 patch（P1-11：不碰真实配置）
     test_user = "__t9_probe__"
     try:
         # 保存前：无配置 → 未就绪
@@ -302,6 +342,7 @@ def t9_setup_facade_enables_startup():
         assert ready_after is True, "向导保存后应判就绪（可启动守护）"
     finally:
         _km.CONFIG_FILE = old_cfg
+        _kp.CONFIG_FILE = old_p
         try:
             import keyring
             keyring.delete_password("campus-net-autologin", test_user)
@@ -311,6 +352,7 @@ def t9_setup_facade_enables_startup():
 
 def t9_probe_login_no_mutation():
     """probe_login 是一次性探针：不产生运行中 keeper，也不留 session（审查 P0-3/P1-16）。"""
+    require_live()  # 向真实门户 POST 假凭据属攻击面，默认跳过（trouble-maker P1-12）
     import keeper as _k
     # 用假凭据走真实服务器（预期被拒），验证返回契约且不抛
     ok, msg = _k.Keeper.probe_login("https://a.stu.edu.cn", "__nope__", "__nope__")
@@ -714,5 +756,81 @@ def t13_panel_log_button_posts_path():
 
 check("面板打开日志按钮真实可用", t13_panel_log_button_posts_path)
 
-print(f"\n结果: PASS={len(PASS)} FAIL={len(FAIL)}")
+print("== 循环14：P1 批次修复（trouble-maker 深审落地）==")
+
+
+def t14_parse_login_html_safe():
+    """长 HTML 响应含"错误/error"字样不得误判硬拒绝；强正向标记优先（P1-9）。"""
+    from keeper import Keeper
+    ok, msg = Keeper.parse_login("<html><div>错误提示区域</div>" + "x" * 300 +
+                                 "<script>login_ok = true;</script></html>")
+    assert ok is True, (ok, msg)
+    ok, msg = Keeper.parse_login("<html>" + "p" * 300 + "error 错误</html>")
+    assert ok is False and "无法判定" in msg, (ok, msg)  # 归瞬态，不施 600s 重罚
+    assert Keeper.parse_login("登录失败") == (False, "登录失败"), "短响应负向词照旧"
+    ok, msg = Keeper.parse_login("<html>" + "p" * 300 + "login_ok = false;")
+    assert ok is False and "无法判定" not in msg, (ok, msg)
+
+
+def t14_reject_detail_persists():
+    """退避期间被拒原因不得被覆写消失（P1-8）。"""
+    from keeper import DEFAULTS, Keeper
+    cfg = dict(DEFAULTS)
+    cfg.update({"username": "u", "password": "p"})
+    k = Keeper(cfg)
+    k.probe_online = lambda: False
+    k.portal_alive = lambda: True
+    k.do_login = lambda: (False, "用户名或密码错误")
+    k.tick()
+    assert k.state == "rejected" and "用户名或密码错误" in k.state_detail
+    k.tick()
+    k.tick()  # 退避窗口内连续 tick——原因必须还在
+    assert "用户名或密码错误" in k.state_detail, k.state_detail
+
+
+def t14_l2_probe_throttled():
+    """在线期 L2 探测 60 秒节流：10 个 tick 只打一次 baidu（P1-5）。"""
+    import keeper as _k
+    from keeper import DEFAULTS, Keeper
+    cfg = dict(DEFAULTS)
+    cfg.update({"username": "u", "password": "p"})
+    k = Keeper(cfg)
+    k.probe_online = lambda: True
+    calls = []
+    old_r, old_h = _k.campus_dns_resolve, _k.physical_http
+    _k.campus_dns_resolve = lambda *a, **kw: calls.append(a) or "1.2.3.4"
+    _k.physical_http = lambda *a, **kw: (200, "ok")
+    try:
+        for _ in range(10):
+            k.tick()
+    finally:
+        _k.campus_dns_resolve, _k.physical_http = old_r, old_h
+    assert len(calls) == 1, f"10 tick 应只 1 次 L2 探测（60s 节流），实际 {len(calls)}"
+
+
+def t14_config_values_stripped():
+    """ini 值首尾空白清洗：server 尾空格不再让 DNS 永远失败（P1-13/P2-17）。"""
+    def run(tmp):
+        tmp.write_text("[keeper]\nserver = https://a.stu.edu.cn  \n",
+                       encoding="utf-8")
+        cfg = _km.load_config()
+        assert cfg["server"] == "https://a.stu.edu.cn", repr(cfg["server"])
+    _with_temp_config(run)
+
+
+def t14_header_injection_guard():
+    """请求头值含换行一律拒发（裸 HTTP 拆头注入防线）。"""
+    status, _, body = _km._raw_http("h", "127.0.0.1", "/",
+                                    headers={"User-Agent": "UA\r\nX-Evil: yes"})
+    assert status == 0 and "HeaderValue" in body, (status, body)
+
+
+check("parse_login 长 HTML 不误判", t14_parse_login_html_safe)
+check("退避期被拒原因保留", t14_reject_detail_persists)
+check("L2 探测 60 秒节流", t14_l2_probe_throttled)
+check("ini 值首尾空白清洗", t14_config_values_stripped)
+check("请求头换行注入拒发", t14_header_injection_guard)
+
+print(f"\n结果: PASS={len(PASS)} FAIL={len(FAIL)} SKIP={len(SKIP)}"
+      + ("（真实门户项未启用）" if not LIVE and SKIP else ""))
 sys.exit(1 if FAIL else 0)

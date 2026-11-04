@@ -2,7 +2,7 @@
 
 **ac_portal 系校园网自动掉线检测与自动重连守护（Windows 托盘常驻）**
 
-掉线后 ≤6 秒自动补登录，全程无感，彻底告别"填好账号密码还要手动点一次登录"。
+掉线后秒级自动补登录（典型 ≤4 秒；最坏 ≈ interval + (锚点数+2)×探测超时 + 登录超时，默认配置约 18 秒），全程无感，彻底告别"填好账号密码还要手动点一次登录"。
 默认配置为汕头大学（`a.stu.edu.cn`），其他 ac_portal 学校改 `config.ini` 即用。
 
 > 🇬 [English quick start](#english)
@@ -89,6 +89,7 @@ password = <keyring>                 # 占位——真实密码在 Windows 凭�
 probe_ips = 223.5.5.5,119.29.29.29   # L1 公网探测锚点（IP 直连，绕 DNS）
 campus_dns = 10.129.17.10            # 校园网 DNS（物理栈下解析门户 IP 用）
 probe_timeout = 3                    # 探测超时秒数（1~15）
+login_timeout = 0                    # 登录超时秒数；0=自适应 max(6, 2×probe_timeout)，慢门户可调大
 interval = 3                         # 探测周期秒数（钳制 1~300）
 reject_backoff = 600                 # 硬错误（密码/额度）退避秒数（60~86400）
 transient_backoff = 30               # 瞬态错误（时段切换竞态）短退避（5~600）
@@ -105,7 +106,9 @@ user_agent = Mozilla/5.0 ...         # 部分门户校验 UA
 # extra_field = value
 ```
 
-**改完 config.ini 需重启生效**（配置只在启动时读取）。
+**配置文件位置**：`%LOCALAPPDATA%\campus-net-autologin\`（config.ini / keeper.log /
+keeper.lock 都在这，与源码/exe 共用同一份）。改完 config.ini 需重启生效
+（配置只在启动时读取）；也可在面板设置里改账号密码服务器并即时生效。
 
 ## 适用范围自查
 

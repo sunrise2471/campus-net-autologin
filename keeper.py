@@ -7,7 +7,8 @@
 
 掉线检测（三层防误判）：公网 204 探测 → 认证服务器存活确认 → 登录响应二次校验。
 被拒（额度用尽/密码错）→ 记录原因并单独长退避，不空转。
-掉线恢复：通常 <= interval + probe_timeout 秒；最坏 interval + 3*probe_timeout（默认约 12 秒）。
+掉线恢复：典型 <= interval + 2 秒；最坏 ≈ interval + (锚点数+2)×probe_timeout +
+login_timeout（默认配置约 18 秒；trouble-maker P1-2 与 README 统一口径）。
 
 代理/加速器共存：trust_env=False；默认不绑定网卡（实测 TUN 下绑定反而不通），
 可选 bind_ip 逃生口；恢复成功后可选 mihomo API 联动（flush fake-ip、清死连接）。
@@ -60,6 +61,7 @@ DEFAULTS = {
     "username": "",
     "password": "",
     "probe_timeout": "3",
+    "login_timeout": "0",  # 0 = 自适应 max(6, 2×probe_timeout)（P1-7）
     "interval": "3",
     "reject_backoff": "600",
     "transient_backoff": "30",
@@ -142,7 +144,11 @@ def load_config() -> dict:
     cfg = dict(DEFAULTS)
     parser = _read_ini()
     if parser.has_section("keeper"):
-        cfg.update({k: v for k, v in parser.items("keeper")})
+        # 值清洗（trouble-maker P1-13/P2-17）：strip 掉首尾空白与换行——
+        # "server = https://x " 尾空格会让 DNS 永远失败；\r\n 可注入裸 HTTP
+        # 请求头。password 例外：明文遗留时不得篡改（空格可能是密码的一部分）。
+        cfg.update({k: (v if k == "password" else v.strip())
+                    for k, v in parser.items("keeper")})
     return cfg
 
 
@@ -179,7 +185,7 @@ def ensure_config(cfg: dict) -> dict | None:
     print("首次运行，请填写校园网账号（密码随后存入系统凭据管理器；"
           "不可用时暂存本地 config.ini，均请勿提交仓库或外传）")
     cfg["username"] = input("账号: ").strip()
-    cfg["password"] = getpass.getpass("密码: ").strip()
+    cfg["password"] = getpass.getpass("密码: ")  # 不 strip：首尾空格可能是密码的一部分（P2-16，与 GUI 一致）
     if not cfg["username"]:
         return None
     save_config(cfg)
@@ -199,6 +205,14 @@ def _raw_http(host: str, ip: str, path: str = "/", method: str = "GET",
     曾指出 ssl_verify 是死开关，现真正接入）。
     """
     port = 443 if use_tls else 80
+    head = dict(headers or {})
+    head.setdefault("Host", host)
+    head.setdefault("Connection", "close")
+    head.setdefault("Content-Length", str(len(body.encode())))
+    # 头注入防线（P1-13）：ini 值中间换行会拆裂裸 HTTP 头，建连前即拒发
+    for k, v in head.items():
+        if "\r" in str(v) or "\n" in str(v):
+            return 0, {}, "HeaderValueError"
     raw_sock = None
     try:
         raw_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -214,10 +228,6 @@ def _raw_http(host: str, ip: str, path: str = "/", method: str = "GET",
                 ctx.check_hostname = False
                 ctx.verify_mode = ssl.CERT_NONE  # 校园门户自签证书
             s = ctx.wrap_socket(raw_sock, server_hostname=host)
-        head = dict(headers or {})
-        head.setdefault("Host", host)
-        head.setdefault("Connection", "close")
-        head.setdefault("Content-Length", str(len(body.encode())))
         req = f"{method} {path} HTTP/1.1\r\n"
         req += "".join(f"{k}: {v}\r\n" for k, v in head.items())
         req += "\r\n" + body
@@ -405,6 +415,10 @@ def parse_portal_location(headers: dict) -> str:
 
 FAKEIP_PREFIX = "28."  # Clash fake-ip 默认段（meta 组件 default-fake-ip-range）
 
+# L2 观察节流（trouble-maker P1-5）：在线期 60 秒一探；受限告警每小时去重
+L2_PROBE_S = 60.0
+L2_WARN_DEDUP_S = 3600.0
+
 
 def lan_probe_address(campus_dns: str) -> str:
     """从校园 DNS 推导"内网段形态"探测地址（UDP connect 不出包，仅供内核选路由）。
@@ -476,16 +490,22 @@ class Keeper:
         self.reject_backoff = clamp(float(cfg["reject_backoff"]), 60, 86400, "reject_backoff")
         self.transient_backoff = clamp(float(cfg["transient_backoff"]), 5, 600, "transient_backoff")
         self.portal_down_wait = clamp(float(cfg["portal_down_wait"]), 5, 600, "portal_down_wait")
+        # 登录超时独立（P1-7：门户 RADIUS 后端 3-6 秒才回，复用 probe_timeout
+        # 会"向导测过、守护老超时"）；0/缺省 = 自适应 max(6, 2×probe_timeout)
+        _lt = float(cfg.get("login_timeout", "0") or 0)
+        self.login_timeout = clamp(_lt, 6, 60, "login_timeout") if _lt else max(6.0, 2 * self.probe_timeout)
         self.reject_until = 0.0  # time.monotonic() 基准，避免墙钟回拨延长退避
         self.suspect = 0         # 连续"登录成功但探测仍失败"计数（登录风暴熔断）
         self.transient_streak = 0  # 连续瞬态拒绝计数（升级防风暴）
+        self._l2_at = 0.0        # 上次 L2 探测时刻（节流）
+        self._l2_warn_at = 0.0   # 上次 L2 告警时刻（去重）
         self._portal_ip = ""     # 门户真实 IP 缓存（校园 DNS 解析，TUN 下必需）
         self._portal_host = ""   # 缓存对应的 host（改 server 即失效）
         self._portal_ip_at = 0.0
         self.extra_wait = 0.0
         self.state = "starting"
         self.state_detail = ""
-        self.net_lock = threading.Lock()  # session 跨线程保护（tick vs 托盘查流量）
+        self.net_lock = threading.Lock()  # _portal_target 缓存跨线程保护（P1-3 已接线）
         self.force_evt = threading.Event()
         self.stop_evt = threading.Event()
         self.on_state = None  # 兼容：单一回调
@@ -545,28 +565,33 @@ class Keeper:
         解析失败返回 ip=""（多半不在校园网）——调用方据此跳过，绝不把凭据
         发往任何猜测地址（2026-11-04 审查 P1-13：旧版 DNS 失败硬编码 1.1.1.2
         兜底，会把学号密码送往公网 Cloudflare）。
+
+        net_lock（trouble-maker P1-3）：tick 线程、Desk 取数线程、面板改
+        配置线程共用本缓存——锁住"查缓存→解析→写缓存"全程，杜绝半新半旧。
         """
         host = self.cfg["server"].split("//")[-1].strip("/")
-        now = time.monotonic()
-        if self._portal_ip and self._portal_host == host and now - self._portal_ip_at < 600:
-            return host, self._portal_ip
-        if host.replace(".", "").isdigit():
-            ip = host
-        else:
-            ip = campus_dns_resolve(host, self.cfg["campus_dns"], self.bind_ip)
-        self._portal_ip = ip
-        self._portal_host = host
-        self._portal_ip_at = now
+        with self.net_lock:
+            now = time.monotonic()
+            if (self._portal_ip and self._portal_host == host
+                    and now - self._portal_ip_at < 600):
+                return host, self._portal_ip
+            if host.replace(".", "").isdigit():
+                ip = host
+            else:
+                ip = campus_dns_resolve(host, self.cfg["campus_dns"], self.bind_ip)
+            self._portal_ip = ip
+            self._portal_host = host
+            self._portal_ip_at = now
         return host, ip
 
     def probe_online(self) -> bool:
         """第一层：公网探测（物理栈钉 IP）。
 
         判据（2026-11-04 实测定案）：
-        - 未认证：连接被门户拦截 → 302 跳 1.1.1.2 / reset / 超时 → 探测失败
+        - 未认证：连接被门户拦截 → 3xx 跳 1.1.1.2 / reset / 超时 → 探测失败
         - 已认证：包真实到达对端 → 204/200/404 等（如 223.5.5.5 对未知路径回 404，
           404 本身就是"真实到达公网"的证明）
-        只把 302/0 视为掉线：劫持页 200 误判风险由"非 302 即在线"语义天然排除。
+        只把 3xx 劫持与不可达(0) 视为掉线：劫持页 200 误判风险由"非 3xx 即在线"语义天然排除。
         """
         for ip in [x.strip() for x in str(self.cfg["probe_ips"]).split(",") if x.strip()]:
             status, body = physical_http(ip, ip, "/generate_204",
@@ -595,9 +620,12 @@ class Keeper:
                                      bind_ip=self.bind_ip, use_tls=True,
                                      timeout=self.probe_timeout)
         if status == 0:
-            self.log.warning("L2 探测：大众站 www.baidu.com(%s) 被拦（%s）——"
-                             "认证会话正常但出口策略受限（DPI 风控窗口），"
-                             "通常 10-30 分钟自动放行；期间勿反复注销重登", ip, body)
+            # 告警去重（P1-5）：受限窗口内每小时只播一条，有效日志不再被挤光
+            if time.monotonic() - self._l2_warn_at >= L2_WARN_DEDUP_S:
+                self._l2_warn_at = time.monotonic()
+                self.log.warning("L2 探测：大众站 www.baidu.com(%s) 被拦（%s）——"
+                                 "认证会话正常但出口策略受限（DPI 风控窗口），"
+                                 "通常 10-30 分钟自动放行；期间勿反复注销重登", ip, body)
             return True
         return False
 
@@ -624,7 +652,7 @@ class Keeper:
             headers={"Content-Type": "application/x-www-form-urlencoded",
                      **self._headers()},
             bind_ip=self.bind_ip, use_tls=self._use_tls(), verify=self._tls_verify(),
-            timeout=self.probe_timeout)
+            timeout=self.login_timeout)
         if status == 0:
             return False, f"请求异常: {text}"
         return self.parse_login(text)
@@ -641,6 +669,13 @@ class Keeper:
         bind_ip = discover_physical_ip(campus_dns)
         host = server.split("//")[-1].strip("/")
         ip = host if host.replace(".", "").isdigit() else campus_dns_resolve(host, campus_dns, bind_ip)
+        if not ip:
+            # 非汕大学校首跑（trouble-maker P1-1）：默认校园 DNS 不可达时
+            # 退回系统 DNS 解析——解析的仍是用户填写的 host，凭据不会改道
+            try:
+                ip = socket.getaddrinfo(host, None)[0][4][0]
+            except OSError:
+                return False, "门户解析失败（校园 DNS 与系统 DNS 都不通，疑似不在校园网），已跳过"
         if not ip:
             return False, "门户解析失败（疑似不在校园网），已跳过"
         import urllib.parse
@@ -705,16 +740,24 @@ class Keeper:
             if "在线" in msg:
                 return True, ""
             return False, msg or "服务器拒绝"
-        # 3) 纯文本标记兜底：先排负向模式（"登录未成功"含"成功"、
-        # "login_ok = false"含"login_ok"，都不能先匹配正向）
-        negative = ("未成功", "不成功", "失败", "错误", "error", "fail")
-        if any(w in t.lower() for w in negative):
+        # 3) 纯文本标记兜底（trouble-maker P1-9：HTML 门户页里常有"错误提示/
+        # onerror"字样，负向词一刀切会把成功页误判成硬拒绝→600 秒最重惩罚。
+        # 负向词只作用于 ≤200 字符的短响应；长响应只认强正向标记，判不了
+        # 归"无法判定"→瞬态短退避，不施加重罚）
+        if len(t) <= 200:
+            negative = ("未成功", "不成功", "失败", "错误", "error", "fail")
+            if any(w in t.lower() for w in negative):
+                return False, t[:120]
+            if re.search(r"login_ok\s*=\s*false", t, re.I):
+                return False, t[:120]
+            if "login_ok" in t.lower() or "成功" in t:
+                return True, ""
             return False, t[:120]
         if re.search(r"login_ok\s*=\s*false", t, re.I):
             return False, t[:120]
-        if "login_ok" in t.lower() or "成功" in t:
+        if re.search(r"login_ok\s*=\s*true", t, re.I) or "登录成功" in t:
             return True, ""
-        return False, t[:120]
+        return False, "无法判定响应内容"
 
     def fetch_flux(self) -> dict:
         """查流量：POST userflux 并解析 HTML 表格（正则替代 bs4，少一个依赖）。
@@ -814,7 +857,11 @@ class Keeper:
             # L1 通 ≠ 完全在线：出口 DPI 可能拦大众站（2026-11-04 实测）。
             # 受限是"观察态"：状态仍 online（认证没掉），仅日志留痕，绝不自动干预。
             self.set_state("online")  # 网络自愈时也须点亮（审查 P0-4：原缺此句致卡红）
-            self.probe_l2_restricted()
+            # L2 节流（trouble-maker P1-5）：每 tick 都 TLS 握手 baidu 既刷爆
+            # 轮转日志，又高频撞 DPI 黑名单——在线期 60 秒一探足够。
+            if time.monotonic() - self._l2_at >= L2_PROBE_S:
+                self._l2_at = time.monotonic()
+                self.probe_l2_restricted()
             self.reject_until = 0.0
             self.suspect = 0
             self.transient_streak = 0
@@ -825,7 +872,9 @@ class Keeper:
             self.extra_wait = self.portal_down_wait
             return
         if time.monotonic() < self.reject_until:
-            self.set_state("rejected")
+            # 退避期间保留被拒原因（trouble-maker P1-8：detail 默认 "" 会把
+            # "密码错误/额度用尽"覆写消失，用户错过唯一一次原因展示）
+            self.set_state("rejected", self.state_detail)
             return
         ok, msg = self.do_login()
         if ok:
@@ -847,8 +896,9 @@ class Keeper:
         else:
             self.handle_rejection(msg)
 
-    # 瞬态错误标记：掉线/时段切换竞态（2026-11-04 02:11 实测 NOAUTH）等，重试即可成功
-    TRANSIENT_MARKS = ("noauth", "not taken", "请求异常", "空响应", "timeout", "timed out")
+    # 瞬态错误标记：掉线/时段切换竞态（2026-11-04 02:11 实测 NOAUTH）等，重试即可成功；
+    # "无法判定"= 长响应无强标记（P1-9），短退避重试比 600 秒硬拒绝合理
+    TRANSIENT_MARKS = ("noauth", "not taken", "请求异常", "空响应", "timeout", "timed out", "无法判定")
 
     @staticmethod
     def _redact(text: str) -> str:
