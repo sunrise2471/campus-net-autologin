@@ -9,6 +9,7 @@ from __future__ import annotations
 import logging
 import sys
 import threading
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
@@ -18,13 +19,62 @@ sys.path.insert(0, str(ROOT / "shell"))
 from keeper import Keeper, load_config, ensure_config, setup_logging  # noqa: E402
 
 
-def assemble(start_keeper: bool = True):
-    """装配单进程应用：返回 (keeper, tray, panel_factory)。
+class KeeperFacade:
+    """把运行中的 Keeper 适配为 shell.Kernel 协议（面板只认这个接口）。
 
-    - keeper: 状态机线程（可选启动）
-    - tray:   pystray 托盘（缺依赖返回 None，纯后台降级）
-    - panel_factory: 惰性创建 tkinter 面板窗口的工厂（托盘菜单调用）
+    面板编辑凭据时热更新 keeper 内存态，无需重启进程。
     """
+
+    def __init__(self, keeper: Keeper) -> None:
+        self.k = keeper
+        self.needs_setup = False
+
+    def snapshot(self) -> dict:
+        k = self.k
+        remain = max(0, int(k.reject_until - time.monotonic()))
+        state = k.state if k.state in ("online", "portal_down", "rejected") else "offline"
+        return {"state": state, "detail": k.state_detail,
+                "interval": k.interval, "reject_remaining": remain}
+
+    def force_reconnect(self) -> None:
+        self.k.force_evt.set()
+
+    def fetch_flux(self) -> dict:
+        return self.k.fetch_flux()
+
+    def on_change(self, callback) -> None:
+        self.k.on_state = callback
+
+    def test_credentials(self, username: str, password: str, server: str) -> tuple[bool, str]:
+        k = self.k
+        old = dict(k.cfg)
+        try:
+            k.cfg["username"] = username
+            k.cfg["password"] = password
+            k.cfg["server"] = server
+            k.form = {**k.form, "userName": username, "pwd": password}
+            return k.do_login()
+        finally:
+            k.cfg.update(old)
+
+    def save_credentials(self, username: str, password: str, server: str) -> None:
+        from credentials import save_password
+        import configparser
+        import io
+        import keeper as _keeper
+        save_password(username, password)
+        k = self.k
+        k.cfg.update({"username": username, "server": server, "password": "<keyring>"})
+        k.form = {**k.form, "userName": username, "pwd": password}
+        parser = configparser.ConfigParser(interpolation=None)
+        parser["keeper"] = {kk: str(vv) for kk, vv in k.cfg.items()}
+        buf = io.StringIO()
+        parser.write(buf)
+        _keeper.CONFIG_FILE.write_text(buf.getvalue(), encoding="utf-8")
+
+
+def assemble():
+    """装配单进程应用：返回 (keeper, tray, facade)。keeper 未启动，由 main 决定。"""
     from credentials import migrate_ini_placeholder
 
     log = logging.getLogger("keeper")
@@ -35,10 +85,19 @@ def assemble(start_keeper: bool = True):
     cfg = migrate_ini_placeholder(cfg)  # 迁移到 keyring（在生成之后，防首跑明文残留）
 
     keeper = Keeper(cfg)
-    if start_keeper:
-        threading.Thread(target=keeper.run, daemon=True).start()
+    facade = KeeperFacade(keeper)
 
-    # 托盘（keeper.py 的 Tray 类：状态色 + 六项菜单，含"打开面板"）
+    # 面板工厂：点托盘"打开面板"才建 tkinter 窗口（tk 须在自己线程跑 mainloop）
+    def panel_factory():
+        def _run():
+            try:
+                from shell.app import Shell
+                Shell(facade).mainloop()
+            except Exception as exc:  # noqa: BLE001
+                log.warning("面板异常退出: %s", exc)
+        threading.Thread(target=_run, daemon=True).start()
+
+    # 托盘（keeper.py 的 Tray：状态色 + 七项菜单，含"打开面板"）
     tray = None
     try:
         from keeper import Tray
@@ -46,18 +105,7 @@ def assemble(start_keeper: bool = True):
     except Exception as exc:  # noqa: BLE001 缺 pystray/Pillow 时降级
         log.info("托盘不可用（%s），纯后台模式", exc)
 
-    # 面板工厂：点托盘"打开面板"才建 tkinter 窗口（主线程由 tray.run 占据，
-    # tkinter 必须在自己的主线程——用独立线程跑 tk mainloop）
-    def panel_factory():
-        def _run():
-            try:
-                from shell.app import Shell
-                Shell(keeper).mainloop()
-            except Exception as exc:  # noqa: BLE001
-                log.warning("面板异常退出: %s", exc)
-        threading.Thread(target=_run, daemon=True).start()
-
-    return keeper, tray, panel_factory
+    return keeper, tray, facade
 
 
 def main() -> None:
@@ -67,12 +115,18 @@ def main() -> None:
     if not acquire_single_instance():
         log.error("已有实例在运行（keeper.lock 被占用），退出")
         return
-    keeper, tray, panel_factory = assemble()
+    keeper, tray, _facade = assemble()
     if keeper is None:
         return
     if tray is not None:
-        tray.icon.run(setup=lambda ic: setattr(ic, "visible", True))
-        # 托盘退出后同步停 keeper
+        # 托盘占主线程；keeper 状态机跑后台线程
+        threading.Thread(target=keeper.run, daemon=True).start()
+        try:
+            tray.icon.run(setup=lambda ic: setattr(ic, "visible", True))
+        except Exception as exc:  # noqa: BLE001 无桌面会话（RDP/服务）时降级
+            log.warning("托盘运行失败（%s），转纯后台模式", exc)
+            keeper.run()
+            return
         keeper.stop_evt.set()
         keeper.force_evt.set()
     else:

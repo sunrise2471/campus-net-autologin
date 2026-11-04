@@ -249,5 +249,26 @@ def t7_lock_is_exclusive_across_processes():
 
 check("单实例锁跨进程互斥 + 强杀可重夺", t7_lock_is_exclusive_across_processes)
 
+print("== 循环8：面板↔内核 接口契约 ==")
+
+
+def t8_facade_satisfies_kernel_protocol():
+    """KeeperFacade 必须提供 Shell 实际调用的全部 Kernel 方法。"""
+    import app_main
+    cfg = dict(_km.DEFAULTS)
+    cfg.update({"username": "smoke", "password": "smoke"})
+    k = _km.Keeper(cfg)
+    f = app_main.KeeperFacade(k)
+    for meth in ("snapshot", "force_reconnect", "fetch_flux",
+                 "on_change", "test_credentials", "save_credentials"):
+        assert hasattr(f, meth) and callable(getattr(f, meth)), f"缺 {meth}"
+    assert f.needs_setup is False
+    snap = f.snapshot()
+    assert snap["state"] in ("online", "offline", "portal_down", "rejected")
+    assert "interval" in snap and "reject_remaining" in snap
+
+
+check("KeeperFacade 满足 Kernel 协议", t8_facade_satisfies_kernel_protocol)
+
 print(f"\n结果: PASS={len(PASS)} FAIL={len(FAIL)}")
 sys.exit(1 if FAIL else 0)
