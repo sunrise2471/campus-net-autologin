@@ -1514,6 +1514,9 @@ def t21_offline_save_still_persists():
              patch("shell.app.messagebox.showerror"), \
              patch("shell.app.messagebox.showinfo"):
             win._on_save_test()
+            # 后台线程跑测试；阻塞等结果（不调 update/after，避免嵌套事件循环）
+            ok, msg = win._test_q.get(timeout=5)
+            win._finish_save_test(ok, msg)
         assert saved, "测试失败但选了仍要保存，凭据应落地"
     finally:
         # 向导态保存成功后窗口已 destroy，重复销毁会抛 TclError
@@ -1569,6 +1572,214 @@ def t21_fallback_run_does_not_spin_once():
 check("向导异常不击穿启动", t21_wizard_crash_does_not_kill_startup)
 check("离线可选仍要保存", t21_offline_save_still_persists)
 check("降级后持续守护不空转", t21_fallback_run_does_not_spin_once)
+
+print("== 循环22：实用性 P2（UI 不冻结）==")
+
+
+def t22_test_credentials_runs_off_ui_thread():
+    """点「保存并测试」时，慢速网络请求在后台线程跑，UI 线程立即返回。"""
+    import tkinter as tk
+    import threading
+    from shell.app import Shell
+
+    where = {}
+
+    class K:
+        needs_setup = False
+        def snapshot(self):
+            return {"state": "starting", "detail": "", "interval": 3, "reject_remaining": 0}
+        def fetch_flux(self): return {}
+        def force_reconnect(self): ...
+        def on_change(self, cb): ...
+        def save_credentials(self, *a): ...
+        def test_credentials(self, u, p, s):
+            where["thread"] = threading.current_thread().name
+            return True, "ok"
+        def detect_portal(self): return ""
+        def get_settings(self): return {}
+        def save_settings(self, v): ...
+
+    try:
+        win = Shell(K())
+    except tk.TclError:
+        raise _Skip("无桌面会话，UI 用例不适用")
+    try:
+        win.e_user.insert(0, "u")
+        win.e_pwd.insert(0, "p")
+        win.e_server.insert(0, "https://portal.example.edu")
+        ui_thread = threading.current_thread().name
+        win._on_save_test()  # 立即返回（不阻塞）
+        # 结果由后台线程入队；阻塞取回后手动 drain，不触发 after 递归
+        ok, msg = win._test_q.get(timeout=5)
+        with __import__("unittest").mock.patch("shell.app.messagebox.showinfo"):
+            win._finish_save_test(ok, msg)
+        assert where.get("thread") and where["thread"] != ui_thread, \
+            "凭据测试应在后台线程执行，实际在 UI 线程（窗口会冻结）"
+    finally:
+        try:
+            win.destroy()
+        except tk.TclError:
+            pass
+
+
+check("凭据测试不阻塞 UI 线程", t22_test_credentials_runs_off_ui_thread)
+
+print("== 循环23：实用性 P2（自启开关 + 网卡选择）==")
+
+
+def t23_unregister_failure_reported():
+    """unregister 返回 False 时不得记「已关闭」（P2-6 吞返回值）。"""
+    import keeper as _k
+    import types
+    from unittest.mock import patch
+    logged = []
+    fake = types.SimpleNamespace(
+        is_enabled=lambda: True,
+        unregister=lambda: False,
+        register=lambda: True)
+    tray = _k.Tray.__new__(_k.Tray)  # 空壳：不构造真实 pystray 图标
+    tray.keeper = types.SimpleNamespace(log=types.SimpleNamespace(
+        info=lambda *a: logged.append(("info", a)),
+        warning=lambda *a: logged.append(("warning", a))))
+    icon = types.SimpleNamespace(update_menu=lambda: None)
+    with patch.dict(sys.modules, {"autostart": fake}):
+        tray.on_autostart(icon, object())
+    joined = " ".join(str(a) for _, a in logged)
+    assert "关闭失败" in joined, f"应报告关闭失败，实际日志：{joined!r}"
+    assert "已关闭" not in joined, "不能谎报已关闭"
+
+
+def t23_virtual_nic_excluded_from_fallback():
+    """回退枚举网卡时，虚拟网卡（VMware/WSL/Hyper-V/TAP）不得被选中。"""
+    import keeper as _k
+    import types
+    from unittest.mock import patch
+    AF = __import__("socket").AF_INET
+
+    class Addr:
+        def __init__(self, ip): self.family, self.address = AF, ip
+
+    fake_addrs = {
+        "VMware Network Adapter VMnet1": [Addr("192.168.100.1")],
+        "vEthernet (WSL)": [Addr("172.20.0.1")],
+        "Ethernet 2": [Addr("10.20.30.40")],   # 真物理网卡
+    }
+    fake_psutil = types.SimpleNamespace(net_if_addrs=lambda: fake_addrs)
+    # 让主路径 UDP connect 失败，强制走回退枚举
+    old_socket = _k.socket.socket
+    try:
+        _k.socket.socket = lambda *a, **kw: (_ for _ in ()).throw(OSError("no route"))
+        with patch.dict(sys.modules, {"psutil": fake_psutil}):
+            got = _k.discover_physical_ip("")
+        assert got == "10.20.30.40", f"应选物理网卡，实际 {got!r}"
+    finally:
+        _k.socket.socket = old_socket
+
+
+def t23_bind_ip_input_validation():
+    """bind_ip 为 IPv6/非法值时须被拒绝（P2-9 静默全瘫），合法 IPv4 放行。"""
+    from keeper import validate_bind_ip
+    assert validate_bind_ip("") is True, "留空（自动发现）应放行"
+    assert validate_bind_ip("10.20.30.40") is True, "合法 IPv4 应放行"
+    assert validate_bind_ip("fe80::1") is False, "IPv6 应拒绝（_raw_http 只走 AF_INET）"
+    assert validate_bind_ip("999.1.1.1") is False, "非法 IPv4 应拒绝"
+    assert validate_bind_ip("not-an-ip") is False, "非 IP 文本应拒绝"
+
+
+check("自启关闭失败如实上报", t23_unregister_failure_reported)
+check("回退枚举排除虚拟网卡", t23_virtual_nic_excluded_from_fallback)
+check("bind_ip 非法值被拒", t23_bind_ip_input_validation)
+
+print("== 循环24：实用性 P2/P3（错误信息 + 凭据降级可见性）==")
+
+
+def t24_raw_http_error_has_context():
+    """底层网络错误不只报异常类名，应带 host/path 便于自救（P2-13）。"""
+    import keeper as _k
+    old = _k.socket.socket
+    try:
+        _k.socket.socket = lambda *a, **kw: (_ for _ in ()).throw(OSError("boom"))
+        status, _, text = _k._raw_http("portal.example.edu", "1.2.3.4",
+                                       "/ac_portal/login.php", timeout=1)
+        assert status == 0
+        assert "portal.example.edu" in text, f"错误应含 host，实际 {text!r}"
+        assert "/ac_portal/login.php" in text, f"错误应含 path，实际 {text!r}"
+    finally:
+        _k.socket.socket = old
+
+
+def t24_keyring_transient_failure_keeps_existing():
+    """keyring 瞬时异常时 load_password 返回空会误触发首跑向导；
+    应至少记录一条日志（P2-11 零日志丢回向导）。"""
+    import shell.credentials as _c
+    import shell.keeper_paths as _kp
+    import logging
+    import tempfile
+    records = []
+    # 隔离真实 %LOCALAPPDATA% 配置：测试不得碰用户数据
+    tmp = Path(tempfile.mkdtemp()) / "config.ini"
+    old_p = _kp.CONFIG_FILE
+    _kp.CONFIG_FILE = tmp
+
+    class Handler(logging.Handler):
+        def emit(self, rec): records.append(rec.getMessage())
+
+    log = logging.getLogger("keeper")
+    h = Handler(); log.addHandler(h); old_level = log.level
+    log.setLevel(logging.WARNING)
+    try:
+        import keyring as _kr
+        old = _kr.get_password
+        _kr.get_password = lambda *a: (_ for _ in ()).throw(RuntimeError("backend glitch"))
+        try:
+            _c._keyring = lambda: _kr
+            _c.load_password("someuser")
+        finally:
+            _kr.get_password = old
+            _c._keyring = lambda: __import__("keyring")
+    finally:
+        log.removeHandler(h); log.setLevel(old_level)
+        _kp.CONFIG_FILE = old_p
+    assert any("keyring" in m.lower() or "凭据" in m for m in records), \
+        f"keyring 异常应留日志线索，实际 {records!r}"
+
+
+check("底层错误带 host/path 上下文", t24_raw_http_error_has_context)
+check("keyring 瞬时故障留日志", t24_keyring_transient_failure_keeps_existing)
+
+
+def t24_bind_ip_rediscovered_on_portal_down():
+    """网络切换后旧 bind_ip 失效：portal_down 周期里应重发现物理源（P2-8）。"""
+    import keeper as _k
+    k = _k.Keeper(_cfg(bind_ip=""))      # 自动发现模式（cfg 未手动指定）
+    k.bind_ip = "192.0.2.7"              # 模拟启动时自动发现的旧源已失效
+    seen = {"n": 0}
+
+    def fake_discover(dns=""):
+        seen["n"] += 1
+        return "198.51.100.9"   # 新网卡
+    old_disc = _k.discover_physical_ip
+    old_alive = k.portal_alive
+    old_online = k.probe_online
+    try:
+        _k.discover_physical_ip = fake_discover
+        k.probe_online = lambda: False
+        k.portal_alive = lambda: False   # 模拟旧源失效 → 门户不可达
+        k.portal_down_wait = 0.01
+        k.tick()
+        assert k.bind_ip == "198.51.100.9", \
+            f"portal_down 应触发重发现，实际 bind_ip={k.bind_ip!r}"
+        assert seen["n"] >= 1
+        # 节流：同一周期内不重复重发现
+        k.tick()
+        assert seen["n"] == 1, f"重发现应节流，实际调用 {seen['n']} 次"
+    finally:
+        _k.discover_physical_ip = old_disc
+        k.portal_alive = old_alive
+        k.probe_online = old_online
+
+
+check("portal_down 重发现绑定源", t24_bind_ip_rediscovered_on_portal_down)
 
 print(f"\n结果: PASS={len(PASS)} FAIL={len(FAIL)} SKIP={len(SKIP)}"
       + ("（真实门户项未启用）" if not LIVE and SKIP else ""))

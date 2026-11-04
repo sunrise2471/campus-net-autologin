@@ -6,6 +6,8 @@
 """
 from __future__ import annotations
 
+import logging
+
 from .keeper_paths import read_ini, write_ini
 
 SERVICE = "campus-net-autologin"
@@ -28,8 +30,11 @@ def load_password(username: str) -> str:
         pwd = _keyring().get_password(SERVICE, username)
         if pwd:
             return pwd
-    except Exception:  # noqa: BLE001 keyring 后端异常时降级
-        pass
+    except Exception as exc:  # noqa: BLE001 keyring 后端异常时降级
+        # 瞬时故障会返回 "" → 启动环误判"未配置"丢回首跑向导；留一条日志
+        # 让用户在 keeper.log 里能看出是凭据管理器的问题（P2-11）。
+        logging.getLogger("keeper").warning(
+            "读取凭据管理器失败（%s），尝试兼容旧明文配置", exc)
     ini = read_ini()
     ini_user = (ini.get("keeper", "username", fallback="") or "").strip()
     legacy = (ini.get("keeper", "password", fallback="") or "").strip()

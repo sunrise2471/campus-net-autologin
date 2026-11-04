@@ -268,7 +268,9 @@ def _raw_http(host: str, ip: str, path: str = "/", method: str = "GET",
                 resp_headers[k.strip()] = v.strip()
         return status, resp_headers, resp_body[:2048]
     except (OSError, ValueError) as exc:
-        return 0, {}, f"{exc.__class__.__name__}"
+        # 带 host/path 上下文：只报异常类名时用户分不清是 DNS、bind_ip、
+        # TLS 还是门户（P2-13）。不含 host 之外的用户输入，避免泄露。
+        return 0, {}, f"{exc.__class__.__name__} @ {host}{path}"
     finally:
         # 审查 P2-24：异常路径也须关 socket（长夜断网数千次失败探测不能靠 GC）
         if raw_sock is not None:
@@ -501,6 +503,22 @@ def is_usable_src(ip: str) -> bool:
     return bool(ip) and not ip.startswith(EXCLUDED_SRC_PREFIXES)
 
 
+def validate_bind_ip(value: str) -> bool:
+    """手动 bind_ip 是否合法：留空（自动发现）或合法 IPv4 才放行。
+
+    _raw_http 只建 AF_INET socket，IPv6/非法值会让全链路 bind 抛 OSError
+    而静默不通（P2-9），故在写入配置前先拦下。
+    """
+    v = (value or "").strip()
+    if not v:
+        return True
+    import ipaddress
+    try:
+        return ipaddress.ip_address(v).version == 4
+    except ValueError:
+        return False
+
+
 def system_dns_resolve(host: str) -> str:
     """系统 DNS 解析（校园 DNS 不可达时的回退，评估 P1-1 补齐守护链路）。
 
@@ -551,12 +569,18 @@ def discover_physical_ip(campus_dns: str = "") -> str:
     except OSError:
         src = ""
     if not is_usable_src(src):
-        # UDP connect 出口被 TUN 抢走时，回退枚举系统适配器。
-        # 已知局限（评估 P-3）：枚举顺序不定，可能选中虚拟网卡
-        # （VMware/Hyper-V）——bind_ip 手动指定是最终逃生口。
+        # UDP connect 出口被 TUN 抢走时，回退枚举系统适配器：按接口名排除
+        # 常见虚拟网卡（VMware/Hyper-V/WSL/VirtualBox/TAP/TUN），否则会选中
+        # 虚拟栈 → 探测与登录全走虚拟网卡，正好复现 TUN 漏判（P2-7）。
+        # bind_ip 手动指定仍是最终逃生口。
+        VIRTUAL_NIC = ("vmware", "virtual", "vethernet", "wsl", "hyper-v",
+                       "virtualbox", "tap-", "tun", "loopback", "docker",
+                       "vmnet", "bridge", "npcap")
         try:
             import psutil  # requirements 已声明；缺失时返回 ""
-            for _, addrs in psutil.net_if_addrs().items():
+            for name, addrs in psutil.net_if_addrs().items():
+                if any(v in name.lower() for v in VIRTUAL_NIC):
+                    continue
                 for a in addrs:
                     if a.family == socket.AF_INET and is_usable_src(a.address):
                         return a.address
@@ -592,6 +616,7 @@ class Keeper:
         self._portal_ip = ""     # 门户真实 IP 缓存（校园 DNS 解析，TUN 下必需）
         self._portal_host = ""   # 缓存对应的 host（改 server 即失效）
         self._portal_ip_at = 0.0
+        self._bind_retry_at = 0.0   # 上次物理源重发现时刻（portal_down 节流，P2-8）
         self.extra_wait = 0.0
         self.state = "starting"
         self.state_detail = ""
@@ -989,6 +1014,22 @@ class Keeper:
         if not self.portal_alive():
             self.set_state("portal_down")
             self.extra_wait = self.portal_down_wait
+            # 网络切换（休眠唤醒/WiFi↔有线/VPN 连断）后旧自动发现的源 IP
+            # 会失效，表现为长期 portal_down。每隔一个等待周期重发现一次
+            # 物理源，并失效门户 IP 缓存（P2-8）。用户手动指定的 bind_ip
+            # 是显式逃生口，不覆盖。
+            now = time.monotonic()
+            if (not self.cfg.get("bind_ip", "").strip()
+                    and now - self._bind_retry_at >= self.portal_down_wait):
+                self._bind_retry_at = now
+                fresh = discover_physical_ip(str(self.cfg.get("campus_dns", "")))
+                if fresh and fresh != self.bind_ip:
+                    self.log.info("网络可能已切换，物理源重发现: %s → %s",
+                                  self.bind_ip or "(未绑定)", fresh)
+                    self.bind_ip = fresh
+                    with self.net_lock:
+                        self._portal_ip = ""   # 换源后重解析门户
+                        self._portal_ip_at = 0.0
             return
         if time.monotonic() < self.reject_until:
             # 退避期间保留被拒原因（trouble-maker P1-8：detail 默认 "" 会把
@@ -1160,8 +1201,9 @@ class Tray:
             self.keeper.log.warning("autostart 模块不可用")
             return
         if autostart.is_enabled():
-            autostart.unregister()
-            self.keeper.log.info("开机自启：已关闭")
+            ok = autostart.unregister()
+            self.keeper.log.info("开机自启：%s",
+                                 "已关闭" if ok else "关闭失败（查看日志，Run 键可能仍在）")
         else:
             ok = autostart.register()
             self.keeper.log.info("开机自启：%s", "已开启" if ok else "开启失败（查看日志）")

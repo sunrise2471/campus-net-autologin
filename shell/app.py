@@ -29,6 +29,7 @@ class Shell(tk.Tk):
         self.kernel = kernel
         self.desk = desk
         self._detect_q: queue.Queue = queue.Queue()
+        self._test_q: queue.Queue = queue.Queue()
         self._last_state = None
         self.title("campus-net-autologin")
         self.configure(bg=BG)
@@ -92,8 +93,8 @@ class Shell(tk.Tk):
                                padx=12, pady=(0, 2))
         row = tk.Frame(form, bg=BG)
         row.grid(row=4, column=0, columnspan=3, sticky="ew", padx=12, pady=(2, 12))
-        self._button(row, "保存并立即测试", self._on_save_test).pack(
-            side="left", expand=True, fill="x", padx=(0, 6))
+        self._save_btn = self._button(row, "保存并立即测试", self._on_save_test)
+        self._save_btn.pack(side="left", expand=True, fill="x", padx=(0, 6))
         self._button(row, "打开日志", self._on_log).pack(
             side="left", expand=True, fill="x", padx=(6, 0))
         form.columnconfigure(1, weight=1)
@@ -259,6 +260,13 @@ class Shell(tk.Tk):
             if numeric and not v:
                 continue  # 数字字段留空 = 保持原值
             values[key] = v
+        # bind_ip 非法（IPv6/乱填）会让全链路静默不通，写盘前拦下（P2-9）
+        from keeper import validate_bind_ip
+        if not validate_bind_ip(values.get("bind_ip", "")):
+            messagebox.showerror("填写不合法",
+                                 "「绑定网卡 IP」必须是合法 IPv4 地址（留空=自动发现）；"
+                                 "IPv6 暂不支持", parent=self)
+            return
         try:
             self.kernel.save_settings(values)
         except Exception as exc:  # noqa: BLE001 写配置失败要说人话
@@ -272,6 +280,11 @@ class Shell(tk.Tk):
         try:  # 回收后台探测结果（仅 Tk 线程改控件）
             while True:
                 self._apply_detect(self._detect_q.get_nowait())
+        except queue.Empty:
+            pass
+        try:  # 回收后台凭据测试结果（保存/提示只在 Tk 线程做）
+            while True:
+                self._finish_save_test(*self._test_q.get_nowait())
         except queue.Empty:
             pass
         snap = self.kernel.snapshot()
@@ -319,7 +332,23 @@ class Shell(tk.Tk):
         if not user or not server:
             messagebox.showwarning("缺信息", "账号和服务器必填", parent=self)
             return
-        ok, msg = self.kernel.test_credentials(user, pwd, server)
+        # P2-5：网络探测（DNS + POST，最坏十余秒）放后台线程，UI 不冻结；
+        # 结果经队列回 Tk 线程做保存/弹窗（跨线程不碰控件）。
+        self._save_btn.config(state="disabled", text="正在测试…")
+        self._test_ctx = (user, pwd, server)
+
+        def worker():
+            try:
+                result = self.kernel.test_credentials(user, pwd, server)
+            except Exception as exc:  # noqa: BLE001 后台异常也要回主线程提示
+                result = (False, f"测试异常: {exc}")
+            self._test_q.put(result)
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _finish_save_test(self, ok, msg):
+        """凭据测试结果（Tk 线程）：恢复按钮并处理保存/提示。"""
+        self._save_btn.config(state="normal", text="保存并立即测试")
+        user, pwd, server = self._test_ctx
         wizard = getattr(self.kernel, "needs_setup", False)
         if not ok:
             # P1-2：不在校园网/门户宕机时也要能先把凭据存好，
@@ -338,8 +367,6 @@ class Shell(tk.Tk):
             return
         self.kernel.save_credentials(user, pwd, server)
         # 向导保存成功 → 关窗交棒：app_main 启动环检测到凭据就绪即拉起守护
-        # （少操作：保存后无需手动关窗；trouble-maker P2-7 顺带清掉
-        # apply_credentials 死分支与孤儿 _exit_wizard）
         if wizard:
             messagebox.showinfo("已保存", "登录验证通过，守护即将开始工作", parent=self)
             self.destroy()
