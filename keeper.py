@@ -376,6 +376,29 @@ class Keeper:
             return True
         return False
 
+    def probe_l2_restricted(self) -> bool:
+        """L2 策略层探测：出口 DPI 白名单是否拦了大众站点。
+
+        2026-11-04 09:41-09:55 实测完整周期：认证会话正常、miui 锚点通畅，
+        但 B站/百度/DeepSeek 被 SNI 黑名单 RST，约 15 分钟后自动放行。
+        L1 探测对此失明（miui 在白名单）。判别：大众站域名解析后物理栈
+        TLS 握手，被 RST = 受限；真实到达 = 正常。
+        注意：锚点 IP 必须用校园 DNS 实时解析（CDN 多线，硬编码 IP 会解析
+        到不同节点导致误判）；受限只报观察态，绝不自动"修复"——对抗 DPI 属违规。
+        """
+        ip = campus_dns_resolve("www.baidu.com", self.cfg["campus_dns"], self.bind_ip)
+        if not ip:
+            return False  # DNS 都不通说明是 L1 问题，不是 L2
+        status, body = physical_http("www.baidu.com", ip, "/",
+                                     bind_ip=self.bind_ip, use_tls=True,
+                                     timeout=self.probe_timeout)
+        if status == 0:
+            self.log.warning("L2 探测：大众站 www.baidu.com(%s) 被拦（%s）——"
+                             "认证会话正常但出口策略受限（DPI 风控窗口），"
+                             "通常 10-30 分钟自动放行；期间勿反复注销重登", ip, body)
+            return True
+        return False
+
     def portal_alive(self) -> bool:
         """第二层：认证服务器是否存活（物理栈，登录页可达即算）。"""
         host, ip = self._portal_target()
@@ -538,9 +561,11 @@ class Keeper:
             return f"认证服务器不可达，{int(self.portal_down_wait)}秒后重试"
 
     def tick(self) -> None:
-        """一次探测周期：三层判定 + 按需登录 + 登录风暴熔断。"""
+        """一次探测周期：三层判定 + L2 策略层观察 + 按需登录 + 登录风暴熔断。"""
         if self.probe_online():
-            self.set_state("online")
+            # L1 通 ≠ 完全在线：出口 DPI 可能拦大众站（2026-11-04 实测）。
+            # 受限是"观察态"：状态仍 online（认证没掉），仅日志留痕，绝不自动干预。
+            self.probe_l2_restricted()
             self.reject_until = 0.0
             self.suspect = 0
             self.transient_streak = 0
