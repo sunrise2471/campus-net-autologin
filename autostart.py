@@ -6,7 +6,8 @@
   起始目录，注册出来的任务根本跑不起来。
 - 启动文件夹 .bat 用 ascii 编码会静默丢弃中文路径字符。
 注册表 Run 键用 winreg（stdlib）写绝对路径，无子进程、无编码坑、无黑窗一闪，
-源码与 frozen exe 都适用。非 Windows 平台 no-op（README 声明 Linux 用 systemd）。
+源码与 frozen exe 都适用。非 Windows 平台 no-op（产品仅承诺 Windows 支持，
+README 已收窄；Linux 用户可自行加 systemd unit）。
 """
 from __future__ import annotations
 

@@ -18,25 +18,7 @@ from tkinter import messagebox, ttk
 from .kernel_api import STATE_COLORS, STATE_LABELS  # noqa: E402
 from .keeper_paths import LOG_FILE  # noqa: E402
 from .theme import (BG, PANEL, PANEL_EDGE, FG, FG_DIM,  # noqa: E402
-                    MONO, DISPLAY, DISPLAY_BOLD, DISPLAY_SMALL)
-
-
-def _style_dark(root: tk.Tk) -> None:
-    """ttk 控件暗色化：输入框/下拉框与面板同底同字（白底太割裂）。"""
-    st = ttk.Style(root)
-    try:
-        st.theme_use("clam")
-    except tk.TclError:
-        pass
-    st.configure("TEntry", fieldbackground=PANEL, foreground=FG,
-                 insertcolor=FG, bordercolor=PANEL_EDGE, lightcolor=PANEL,
-                 darkcolor=PANEL)
-    st.configure("TCombobox", fieldbackground=PANEL, background=PANEL,
-                 foreground=FG, arrowcolor=FG, selectbackground=PANEL,
-                 selectforeground=FG, bordercolor=PANEL_EDGE,
-                 lightcolor=PANEL, darkcolor=PANEL)
-    st.map("TCombobox", fieldbackground=[("readonly", PANEL)],
-           foreground=[("readonly", FG)])
+                    MONO, DISPLAY, DISPLAY_BOLD, DISPLAY_SMALL, apply_dark_ttk)
 
 
 class Shell(tk.Tk):
@@ -50,7 +32,7 @@ class Shell(tk.Tk):
         self._last_state = None
         self.title("campus-net-autologin")
         self.configure(bg=BG)
-        _style_dark(self)
+        apply_dark_ttk(self)
         self.geometry("420x680")  # 含网络设置区；向导模式隐藏仪表后仍自适应
         self.resizable(False, True)
         self.attributes("-topmost", False)

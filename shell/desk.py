@@ -53,8 +53,10 @@ class Desk:
 
     def _run(self) -> None:
         import tkinter as tk
+        from .theme import apply_dark_ttk
         root = tk.Tk()
         root.withdraw()
+        apply_dark_ttk(root)  # ttk 样式按根生效：不应用则日志窗滚动条是浅色原生条
         self._root = root
         root.after(POLL_MS, self._poll)
         self._ready.set()

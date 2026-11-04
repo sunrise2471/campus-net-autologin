@@ -421,7 +421,9 @@ def t10_desk_log_window_shows_tail():
 
 
 def t10_log_window_smart_follow():
-    """智能跟随：用户往上翻历史时，自动刷新不把他拽回底部；回到底部恢复跟随。"""
+    """智能跟随：停在底部才跟随；停在中间刷新后视图必须原地不动
+    （用户实测 bug：delete+insert 全量重建把非底部视图重置到顶部，
+    滑块"要么触顶要么触底，停不住"）。"""
     import tempfile
     import tkinter as tk
     from shell.windows import LogWindow
@@ -435,21 +437,21 @@ def t10_log_window_smart_follow():
         win = LogWindow(root, tmp)
         win.attributes("-alpha", 0.0)  # 映射获得真实几何但不闪现（withdrawn 无分配）
         win.update()
-        # 打开必须停在最新（底部）——see() 在映射前会被 Tk 丢弃，须 MapEvent 后补
+        # 打开必须停在最新（底部）——see() 在映射前会被 Tk 丢弃，须映射后补
         assert win._at_bottom(), "日志窗打开应停在最新行"
-        # 定位到底部 = 跟随态
-        win._text.yview_moveto(1.0)
+        # 用户把视图停在中间（拖滑块的真实场景）
+        win._text.yview_moveto(0.5)
         win.update()
-        assert win._at_bottom(), "视图移到底部应为跟随态"
-        # 用户翻到顶部（模拟滚轮上翻）
-        win._text.yview_moveto(0.0)
-        win.update()
-        # 追加新行并刷新：视图必须仍停在顶部，不被拽回
+        lo_before = win._text.yview()[0]
+        assert 0.3 < lo_before, "前置条件：视图应已停在中间"
+        # 追加新行并刷新：视图必须仍停在中间——不触顶也不触底
         with tmp.open("a", encoding="utf-8") as fh:
             fh.write("\nbrand_new_tail")
         win.refresh()
         win.update()
-        assert not win._at_bottom(), "翻历史期间刷新不应把用户拽回底部"
+        lo_after, hi_after = win._text.yview()
+        assert 0.3 < lo_after and hi_after < 0.99, \
+            f"刷新后视图应停在用户位置，实际 lo={lo_after:.2f} hi={hi_after:.2f}"
         assert "brand_new_tail" in win.content(), "新行应已写入文本区"
         # 用户自己回到底部 → 恢复跟随
         win._text.yview_moveto(1.0)

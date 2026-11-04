@@ -157,8 +157,19 @@ class LogWindow(tk.Toplevel):
         return hi >= 0.99 or (lo == 0.0 and hi == 1.0)
 
     def refresh(self) -> None:
-        """重新读日志尾部、按级别着色；仅当用户本就停在底部时跟随到最新。"""
+        """重新读日志尾部、按级别着色。
+
+        视图保持（用户实测"滑块停不住"）：delete+insert 全量重建会把视图
+        重置到顶部——停在底部才跟随最新；停在别处则先记住顶行索引，
+        重建后恢复，刷新对用户位置零打扰。
+        """
         follow = self._at_bottom()
+        anchor = None
+        if not follow:
+            try:
+                anchor = self._text.index("@0,0")  # 当前可见的顶行索引
+            except tk.TclError:
+                anchor = None
         lines = tail_lines(self.path)
         body = "\n".join(lines)
         self._text.configure(state="normal")
@@ -175,6 +186,8 @@ class LogWindow(tk.Toplevel):
         self._text.configure(state="disabled")
         if follow:
             self._text.see("end")
+        elif anchor:
+            self._text.yview(anchor)
 
     def content(self) -> str:
         return self._text.get("1.0", "end-1c")

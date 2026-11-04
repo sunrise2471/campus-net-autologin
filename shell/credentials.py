@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """凭据存储：Windows 凭据管理器（keyring）存密码，config.ini 只存占位。
 
-降级链：keyring 不可用（异常 Linux 环境）→ 明文 ini（README 声明）。
+降级链：keyring 不可用（域机/精简系统等）→ 明文 ini + 日志告警（README 声明）。
 兼容迁移：读到旧版明文密码时自动迁入凭据管理器并擦除 ini 中的明文。
 """
 from __future__ import annotations

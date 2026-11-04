@@ -65,7 +65,8 @@ Clash 系代理（FlClash/Clash Verge 等）的 TUN 模式会**接管系统路�
 
 ## 快速开始
 
-要求：Python 3.10+（Windows 10/11 或 Linux）。
+要求：Python 3.10+，Windows 10/11（本产品按 Windows 实测开发；代码里的
+Linux 分支仅为兜底保留，未做支持承诺）。
 
 ```bash
 pip install -r requirements.txt
