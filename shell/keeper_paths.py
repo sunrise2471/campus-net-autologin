@@ -8,9 +8,11 @@ from __future__ import annotations
 
 import configparser
 import io
+import sys
 from pathlib import Path
 
-BASE_DIR = Path(__file__).resolve().parent.parent
+BASE_DIR = (Path(sys.executable).resolve().parent
+            if getattr(sys, "frozen", False) else Path(__file__).resolve().parent.parent)
 CONFIG_FILE: Path = BASE_DIR / "config.ini"
 LOG_FILE: Path = BASE_DIR / "keeper.log"
 

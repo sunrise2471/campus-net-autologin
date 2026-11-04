@@ -38,7 +38,8 @@ urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
 # ---------------- 常量与配置 ----------------
 
-BASE_DIR = Path(__file__).resolve().parent
+BASE_DIR = (Path(sys.executable).resolve().parent
+            if getattr(sys, "frozen", False) else Path(__file__).resolve().parent)
 CONFIG_FILE: Path = BASE_DIR / "config.ini"
 LOG_FILE: Path = BASE_DIR / "keeper.log"
 

@@ -222,27 +222,35 @@ print("== 循环7：单实例 OS 锁（强杀可重夺）==")
 
 
 def t7_lock_is_exclusive_across_processes():
-    """子进程持锁期间，本进程 acquire 应失败；子进程被强杀后应能重夺。"""
+    """子进程持锁期间，本进程 acquire 应失败；子进程被强杀后应能重夺。
+
+    用临时目录隔离锁路径（避免与在岗的真实实例冲突）。
+    """
     import time
+    tmpdir = Path(tempfile.mkdtemp())
+    old_base = _km.BASE_DIR
+    _km.BASE_DIR = tmpdir
     holder = subprocess.Popen(
         [sys.executable, "-c",
-         "import sys; sys.path.insert(0, %r); import keeper; "
+         "import sys, tempfile; from pathlib import Path; sys.path.insert(0, %r); "
+         "import keeper; keeper.BASE_DIR = Path(%r); "
          "assert keeper.acquire_single_instance(); "
-         "import time; time.sleep(60)" % str(ROOT)],
+         "import time; time.sleep(60)" % (str(ROOT), str(tmpdir))],
         stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    time.sleep(1.5)  # 等子进程拿到锁
-    # 子进程活着时，本进程应抢不到锁
-    _km._lock_fh = None  # 清本进程句柄缓存以重测
-    got_while_alive = _km.acquire_single_instance()
-    if _km._lock_fh:
-        _km._lock_fh.close(); _km._lock_fh = None
-    # 强杀子进程（模拟崩溃/任务管理器结束）
-    holder.kill(); holder.wait(timeout=10)
-    time.sleep(0.5)
-    # 强杀后 OS 释放锁，应能重夺
-    got_after_kill = _km.acquire_single_instance()
-    if _km._lock_fh:
-        _km._lock_fh.close(); _km._lock_fh = None
+    try:
+        time.sleep(1.5)  # 等子进程拿到锁
+        _km._lock_fh = None
+        got_while_alive = _km.acquire_single_instance()
+        if _km._lock_fh:
+            _km._lock_fh.close(); _km._lock_fh = None
+        holder.kill(); holder.wait(timeout=10)
+        time.sleep(0.5)
+        got_after_kill = _km.acquire_single_instance()
+        if _km._lock_fh:
+            _km._lock_fh.close(); _km._lock_fh = None
+    finally:
+        _km.BASE_DIR = old_base
+        holder.kill()
     assert got_while_alive is False, "子进程持锁时不应抢到"
     assert got_after_kill is True, "强杀后锁应被 OS 释放、可重夺"
 

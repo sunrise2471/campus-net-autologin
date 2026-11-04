@@ -73,17 +73,53 @@ class KeeperFacade:
         _keeper.CONFIG_FILE.write_text(buf.getvalue(), encoding="utf-8")
 
 
-def assemble():
+class SetupFacade:
+    """无配置时的向导内核替身：test/save 不依赖运行中的 keeper。
+
+    frozen exe 双击首跑（无控制台）走 GUI 向导，而非 console input() 崩溃。
+    """
+
+    needs_setup = True
+
+    def snapshot(self) -> dict:
+        return {"state": "starting", "detail": "首次配置中", "interval": 3,
+                "reject_remaining": 0}
+
+    def force_reconnect(self) -> None:
+        pass
+
+    def fetch_flux(self) -> dict:
+        return {"提示": "配置完成后可查流量"}
+
+    def on_change(self, callback) -> None:
+        pass
+
+    def test_credentials(self, username: str, password: str, server: str) -> tuple[bool, str]:
+        import keeper as _keeper
+        cfg = dict(_keeper.DEFAULTS)
+        cfg.update({"username": username, "password": password, "server": server})
+        try:
+            return _keeper.Keeper(cfg).do_login()
+        except Exception as exc:  # noqa: BLE001
+            return False, f"测试异常: {exc}"
+
+    def save_credentials(self, username: str, password: str, server: str) -> None:
+        import configparser
+        import io
+        import keeper as _keeper
+        from credentials import save_password
+        save_password(username, password)
+        cfg = dict(_keeper.DEFAULTS)
+        cfg.update({"username": username, "server": server, "password": "<keyring>"})
+        parser = configparser.ConfigParser(interpolation=None)
+        parser["keeper"] = {k: str(v) for k, v in cfg.items()}
+        buf = io.StringIO()
+        parser.write(buf)
+        _keeper.CONFIG_FILE.write_text(buf.getvalue(), encoding="utf-8")
+
+
+def assemble(cfg):
     """装配单进程应用：返回 (keeper, tray, facade)。keeper 未启动，由 main 决定。"""
-    from credentials import migrate_ini_placeholder
-
-    log = logging.getLogger("keeper")
-    cfg = load_config()
-    cfg = ensure_config(cfg)          # 首跑引导生成（可能写入明文）
-    if not cfg:
-        return None, None, None
-    cfg = migrate_ini_placeholder(cfg)  # 迁移到 keyring（在生成之后，防首跑明文残留）
-
     keeper = Keeper(cfg)
     facade = KeeperFacade(keeper)
 
@@ -94,7 +130,7 @@ def assemble():
                 from shell.app import Shell
                 Shell(facade).mainloop()
             except Exception as exc:  # noqa: BLE001
-                log.warning("面板异常退出: %s", exc)
+                logging.getLogger("keeper").warning("面板异常退出: %s", exc)
         threading.Thread(target=_run, daemon=True).start()
 
     # 托盘（keeper.py 的 Tray：状态色 + 七项菜单，含"打开面板"）
@@ -103,7 +139,7 @@ def assemble():
         from keeper import Tray
         tray = Tray(keeper, on_open_panel=panel_factory)
     except Exception as exc:  # noqa: BLE001 缺 pystray/Pillow 时降级
-        log.info("托盘不可用（%s），纯后台模式", exc)
+        logging.getLogger("keeper").info("托盘不可用（%s），纯后台模式", exc)
 
     return keeper, tray, facade
 
@@ -111,15 +147,27 @@ def assemble():
 def main() -> None:
     setup_logging()
     log = logging.getLogger("keeper")
-    from keeper import acquire_single_instance
+    from keeper import acquire_single_instance, load_config, ensure_config
     if not acquire_single_instance():
         log.error("已有实例在运行（keeper.lock 被占用），退出")
         return
-    keeper, tray, _facade = assemble()
-    if keeper is None:
-        return
+    cfg = load_config()
+    if not (cfg.get("username") and cfg.get("password")):
+        # 首跑：有控制台用 console 向导；frozen/无控制台用 GUI 向导
+        if sys.stdin and sys.stdin.isatty():
+            cfg = ensure_config(cfg)
+            if not cfg:
+                return
+        else:
+            from credentials import migrate_ini_placeholder  # noqa: F401
+            from shell.app import Shell
+            log.info("首次运行且无控制台，打开 GUI 配置向导")
+            Shell(SetupFacade()).mainloop()
+            return
+    from credentials import migrate_ini_placeholder
+    cfg = migrate_ini_placeholder(cfg)
+    keeper, tray, _facade = assemble(cfg)
     if tray is not None:
-        # 托盘占主线程；keeper 状态机跑后台线程
         threading.Thread(target=keeper.run, daemon=True).start()
         try:
             tray.icon.run(setup=lambda ic: setattr(ic, "visible", True))
