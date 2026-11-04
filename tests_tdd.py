@@ -663,20 +663,6 @@ def t12_detect_portal_rejects_no_credential_leak():
 check("detect_portal 劫持指纹链", t12_detect_portal_happy)
 check("detect_portal 三防线不泄凭据", t12_detect_portal_rejects_no_credential_leak)
 
-
-def t12_lan_probe_derived_from_dns():
-    """通用化：内网探测地址从 campus_dns 网段推导，不再写死汕大 172.29。"""
-    from keeper import lan_probe_address as L
-    assert L("10.129.17.10") == "10.129.255.254"      # 汕大
-    assert L("192.168.1.1") == "192.168.255.254"      # 任意 192.168 学校
-    assert L("172.20.3.4") == "172.20.255.254"        # 其他 172 段学校
-    assert L("") == "172.29.255.254"                  # 未配置 → 兼容旧默认
-    assert L("not-an-ip") == "172.29.255.254"
-    assert L("2001:db8::1") == "172.29.255.254"       # IPv6 不支持 → 回退
-
-
-check("内网探测地址按 DNS 网段推导", t12_lan_probe_derived_from_dns)
-
 print("== 循环13：向导自动探测（少填：服务器不用手打）==")
 
 
@@ -960,6 +946,98 @@ def t15_shell_settings_page():
 check("apply_config 热重载", t15_apply_config_hot_reload)
 check("facade.save_settings 持久化+热载", t15_facade_save_settings)
 check("设置页收集并校验", t15_shell_settings_page)
+
+print("== 循环16：通用性阻断修复（第一性原理评估 3 件套）==")
+
+
+def t16_probe_online_200_hijack():
+    """200 劫持页（华为 AC 的 JS 挑战形态）不得判在线——漏检=绿着断网。"""
+    import keeper as _k
+    from keeper import DEFAULTS, Keeper
+    cfg = dict(DEFAULTS)
+    cfg.update({"username": "u", "password": "p"})
+    k = Keeper(cfg)
+    old = _k.physical_http
+    try:
+        _k.physical_http = lambda *a, **kw: (200, "<html>ac_portal pwdLogin</html>")
+        assert k.probe_online() is False, "200 门户劫持页必须判离线"
+        _k.physical_http = lambda *a, **kw: (200, "real internet content")
+        assert k.probe_online() is True, "无门户指纹的 200 是真实到达"
+        _k.physical_http = lambda *a, **kw: (302, "")
+        assert k.probe_online() is False, "3xx 劫持判离线（原行为保持）"
+    finally:
+        _k.physical_http = old
+
+
+def t16_online_substring_anchored():
+    """"在线"子串反噬封堵："账号不在线，请勿重复登录"绝不能判成功。"""
+    from keeper import Keeper
+    ok, msg = Keeper.parse_login("{'success':false,'msg':'账号不在线，请勿重复登录'}")
+    assert ok is False, (ok, msg)
+    ok, msg = Keeper.parse_login("{'success':false,'msg':'您已在线'}")
+    assert ok is True, (ok, msg)
+    ok, msg = Keeper.parse_login("{'success':false,'msg':'当前不在线'}")
+    assert ok is False, (ok, msg)
+
+
+def t16_parse_login_english_success():
+    """英文门户短响应 "Login success" 判成功——不得吃 600 秒硬退避。"""
+    from keeper import Keeper
+    ok, msg = Keeper.parse_login("Login success")
+    assert ok is True, (ok, msg)
+    ok, msg = Keeper.parse_login("Login failed, wrong password")
+    assert ok is False, (ok, msg)
+
+
+def t16_portal_target_dns_fallback():
+    """守护链路补系统 DNS 回退（异校不改 campus_dns 也能跑通解析；
+    解析的仍是用户填写的 host，凭据不改道）。"""
+    import keeper as _k
+    from keeper import DEFAULTS, Keeper
+    cfg = dict(DEFAULTS)
+    cfg.update({"username": "u", "password": "p",
+                "server": "https://a.example.edu.cn", "campus_dns": "10.129.17.10"})
+    k = Keeper(cfg)
+    old_r, old_s = _k.campus_dns_resolve, _k.system_dns_resolve
+    try:
+        _k.campus_dns_resolve = lambda *a, **kw: ""   # 汕大 DNS 在他校不可达
+        _k.system_dns_resolve = lambda h: "1.2.3.4"
+        host, ip = k._portal_target()
+        assert ip == "1.2.3.4", f"校园 DNS 失败应回退系统 DNS，实际 {ip!r}"
+    finally:
+        _k.campus_dns_resolve = old_r
+        _k.system_dns_resolve = old_s
+
+
+def t16_src_filter_covers_mihomo_default():
+    """fake-ip/虚拟源过滤须覆盖 mihomo 默认段 198.18-199（"28."只是汕大现象）。"""
+    from keeper import is_usable_src
+    assert is_usable_src("172.29.153.208") is True
+    assert is_usable_src("28.0.0.15") is False, "汕大 fake-ip 段"
+    assert is_usable_src("198.18.0.5") is False, "mihomo 默认 fake-ip 段"
+    assert is_usable_src("198.19.9.9") is False
+    assert is_usable_src("127.0.0.1") is False
+    assert is_usable_src("169.254.1.1") is False
+    assert is_usable_src("") is False
+
+
+def t16_lan_probe_is_dns_itself():
+    """探测地址直接用 campus_dns 本身（UDP connect 不出包，选路精确到
+    可达 DNS 的那张卡；旧 /16 推导在 /24 内网会选错默认路由）。
+    取代循环12的 /16 推导断言（评估 P-3：那是汕大 /16 观测的普适化）。"""
+    from keeper import lan_probe_address as L
+    assert L("10.129.17.10") == "10.129.17.10"
+    assert L("192.168.1.1") == "192.168.1.1"
+    assert L("") == "172.29.255.254"          # 未配置 → 汕大形态兜底
+    assert L("not-an-ip") == "172.29.255.254"
+
+
+check("200 劫持页判离线", t16_probe_online_200_hijack)
+check("在线子串锚定封堵", t16_online_substring_anchored)
+check("英文 success 判成功", t16_parse_login_english_success)
+check("守护链路 DNS 回退", t16_portal_target_dns_fallback)
+check("源地址过滤覆盖 mihomo 段", t16_src_filter_covers_mihomo_default)
+check("探测地址=DNS 本身", t16_lan_probe_is_dns_itself)
 
 print(f"\n结果: PASS={len(PASS)} FAIL={len(FAIL)} SKIP={len(SKIP)}"
       + ("（真实门户项未启用）" if not LIVE and SKIP else ""))

@@ -303,8 +303,9 @@ def detect_portal(probe_ips: str = "", bind_ip: str = "", campus_dns: str = "",
         if phost.replace(".", "").isdigit():
             pip = phost
         else:
-            pip = campus_dns_resolve(phost, campus_dns or DEFAULTS["campus_dns"],
-                                     bind_ip, timeout)
+            pip = (campus_dns_resolve(phost, campus_dns or DEFAULTS["campus_dns"],
+                                      bind_ip, timeout)
+                   or system_dns_resolve(phost))  # 域名形态 Location 的 DNS 回退
         if not pip:
             continue
         st2, _, body2 = _http(phost, pip, lp, bind_ip=bind_ip,
@@ -426,24 +427,51 @@ def parse_portal_location(headers: dict) -> str:
 
 # ---------------- 核心逻辑 ----------------
 
-FAKEIP_PREFIX = "28."  # Clash fake-ip 默认段（meta 组件 default-fake-ip-range）
+FAKEIP_PREFIX = "28."  # 汕大环境实测的 fake-ip 段（注意：mihomo 默认是
+                       # 198.18.0.0/16，"28."只是本地现象——两段都要过滤，
+                       # 见 EXCLUDED_SRC_PREFIXES；2026-11-04 评估 P-3）
+
+# 不可作探测源的地址段：环回/APIPA/两代 fake-ip（198.18-199 为 mihomo 默认）
+EXCLUDED_SRC_PREFIXES = ("127.", "169.254.", FAKEIP_PREFIX, "198.18.", "198.19.")
 
 # L2 观察节流（trouble-maker P1-5）：在线期 60 秒一探；受限告警每小时去重
 L2_PROBE_S = 60.0
 L2_WARN_DEDUP_S = 3600.0
 
+# 200 型门户劫持页指纹（评估 P-1）：华为 AC 的 JS 挑战页常带这些字样
+HIJACK_MARKS = ("ac_portal", "pwdLogin", "1.1.1.2")
+
+
+def is_usable_src(ip: str) -> bool:
+    """该源地址可否绑定物理栈探测（空/环回/APIPA/fake-ip 一律不可）。"""
+    return bool(ip) and not ip.startswith(EXCLUDED_SRC_PREFIXES)
+
+
+def system_dns_resolve(host: str) -> str:
+    """系统 DNS 解析（校园 DNS 不可达时的回退，评估 P1-1 补齐守护链路）。
+
+    安全边界：解析对象永远是用户自己填的 server host——回退只解决"解析不
+    出来"，不会把凭据发往任何猜测/劫持地址（解析失败仍返回 ""，调用方拒发）。
+    """
+    try:
+        return socket.getaddrinfo(host, None)[0][4][0]
+    except OSError:
+        return ""
+
 
 def lan_probe_address(campus_dns: str) -> str:
-    """从校园 DNS 推导"内网段形态"探测地址（UDP connect 不出包，仅供内核选路由）。
+    """物理栈选路探测地址：直接用 campus_dns 本身。
 
-    10.129.17.10 → 10.129.255.254；非 IPv4/空 → 汕大默认段形态（兼容旧行为）。
+    UDP connect 不出包，仅让内核按路由表选"可达校园 DNS 的那张网卡"——
+    比 /16 段形态地址精确（/24 内网下 x.y.255.254 不在 on-link 范围，
+    会错选默认路由/TUN；2026-11-04 评估 P-3）。非 IPv4/未配置时回退
+    汕大默认段形态（兼容旧行为）。
     """
     import ipaddress
     try:
         ip = ipaddress.ip_address(campus_dns or "")
         if ip.version == 4:
-            b = ip.packed
-            return f"{b[0]}.{b[1]}.255.254"
+            return str(ip)
     except ValueError:
         pass
     return "172.29.255.254"
@@ -457,36 +485,43 @@ def discover_physical_ip(campus_dns: str = "") -> str:
     2026-11-04 实测：TUN 接管公网与 DNS，但校园内网段仍走物理栈，
     且绑定物理源可强制流量绕开 TUN —— 这是"代理共存"探测的根基。
 
-    通用化（v1.0 审查）：内网探测地址从 campus_dns 所在网段推导
+    通用化（v1.0 审查）：选路探测地址直接用 campus_dns 本身
     （见 lan_probe_address），任何学校内网段都适用。
     """
-    import ipaddress
     probe = lan_probe_address(campus_dns)
     try:
         s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        s.connect((probe, 53))  # 内网段形态地址；不出包
+        s.connect((probe, 53))  # 直达校园 DNS 的路由；不出包
         src = s.getsockname()[0]
         s.close()
     except OSError:
         src = ""
-    if not src or src.startswith(FAKEIP_PREFIX) or src.startswith("127.") \
-            or src.startswith("169.254."):
-        # UDP connect 出口被 TUN 抢走时，回退枚举系统适配器
+    if not is_usable_src(src):
+        # UDP connect 出口被 TUN 抢走时，回退枚举系统适配器。
+        # 已知局限（评估 P-3）：枚举顺序不定，可能选中虚拟网卡
+        # （VMware/Hyper-V）——bind_ip 手动指定是最终逃生口。
         try:
-            import psutil  # 可选依赖，没有就算了
+            import psutil  # requirements 已声明；缺失时返回 ""
             for _, addrs in psutil.net_if_addrs().items():
                 for a in addrs:
-                    if a.family == socket.AF_INET:
-                        ip = a.address
-                        if not ip.startswith(("127.", "169.254.", FAKEIP_PREFIX)):
-                            return ip
+                    if a.family == socket.AF_INET and is_usable_src(a.address):
+                        return a.address
         except ImportError:
             pass
         return ""
-    ip_obj = ipaddress.ip_address(src)
-    if ip_obj.is_private or ip_obj.is_global:
-        return src
     return src
+
+
+def _already_online(msg: str) -> bool:
+    """"已在线"类成功语义（重复登录不算失败）——锚定匹配。
+
+    评估 P-3：旧版 `"在线" in msg` 子串匹配会把"账号不在线，请勿重复登录"
+    这类拒绝判成成功；负向形态先排除，再认两种锚定正向。
+    """
+    t = msg or ""
+    if re.search(r"[不未]在线", t):
+        return False
+    return bool(re.search(r"已在线|在线\s*[，,]?\s*(请勿|重复)", t))
 
 
 class Keeper:
@@ -592,6 +627,11 @@ class Keeper:
                 ip = host
             else:
                 ip = campus_dns_resolve(host, self.cfg["campus_dns"], self.bind_ip)
+                if not ip:
+                    # 系统 DNS 回退（评估 P1-1）：异校 campus_dns 不可达时守护
+                    # 不应永远 portal_down（向导链路早有此回退，补齐对称）。
+                    # 解析对象仍是用户填写的 host——凭据不改道。
+                    ip = system_dns_resolve(host)
             self._portal_ip = ip
             self._portal_host = host
             self._portal_ip_at = now
@@ -600,11 +640,14 @@ class Keeper:
     def probe_online(self) -> bool:
         """第一层：公网探测（物理栈钉 IP）。
 
-        判据（2026-11-04 实测定案）：
-        - 未认证：连接被门户拦截 → 3xx 跳 1.1.1.2 / reset / 超时 → 探测失败
-        - 已认证：包真实到达对端 → 204/200/404 等（如 223.5.5.5 对未知路径回 404，
+        判据（2026-11-04 评估 P-1 修订，汕大实测 + 华为 AC 公开行为）：
+        - 3xx 跳 1.1.1.2 / reset / 超时 → 掉线（劫持或不可达）
+        - 200 且响应体带门户指纹 → 掉线（华为 AC 的 200/JS 挑战形态，
+          旧版"非 3xx 即在线"会把这类门户永远判在线=绿着断网，已封堵）
+        - 其余 2xx/4xx → 在线（如 223.5.5.5 对未知路径回 404，
           404 本身就是"真实到达公网"的证明）
-        只把 3xx 劫持与不可达(0) 视为掉线：劫持页 200 误判风险由"非 3xx 即在线"语义天然排除。
+        已知局限：不带这些指纹的 200 型劫持页仍会漏判——指纹表可在此
+        扩充，或换用自家门户实际劫持形态（README 异校适配）。
         """
         for ip in ([x.strip() for x in str(self.cfg["probe_ips"]).split(",") if x.strip()]
                    or [x.strip() for x in DEFAULTS["probe_ips"].split(",")]):
@@ -616,6 +659,8 @@ class Keeper:
                                          timeout=self.probe_timeout)
             if status in (0, 301, 302, 307, 308):
                 continue  # 被门户劫持或不可达，试下一个锚点
+            if status == 200 and any(m in body for m in HIJACK_MARKS):
+                continue  # 200 型门户劫持页（JS 挑战），不是真实互联网
             return True
         return False
 
@@ -687,13 +732,10 @@ class Keeper:
         ip = host if host.replace(".", "").isdigit() else campus_dns_resolve(host, campus_dns, bind_ip)
         if not ip:
             # 非汕大学校首跑（trouble-maker P1-1）：默认校园 DNS 不可达时
-            # 退回系统 DNS 解析——解析的仍是用户填写的 host，凭据不会改道
-            try:
-                ip = socket.getaddrinfo(host, None)[0][4][0]
-            except OSError:
-                return False, "门户解析失败（校园 DNS 与系统 DNS 都不通，疑似不在校园网），已跳过"
+            # 退回系统 DNS 解析——解析的仍是用户填的 host，凭据不会改道
+            ip = system_dns_resolve(host)
         if not ip:
-            return False, "门户解析失败（疑似不在校园网），已跳过"
+            return False, "门户解析失败（校园 DNS 与系统 DNS 都不通，疑似不在校园网），已跳过"
         import urllib.parse
         form = urllib.parse.urlencode({"opr": "pwdLogin", "rememberPwd": "1",
                                        "userName": username, "pwd": password})
@@ -728,13 +770,13 @@ class Keeper:
                 if data.get("success") in (True, "true", 1, "1"):
                     return True, ""
                 msg = str(data.get("msg") or data.get("message") or "")[:120]
-                if "在线" in msg:
+                if _already_online(msg):
                     return True, ""
                 return False, msg or "服务器拒绝"
             if "ret_code" in data or "code" in data:
                 code = str(data.get("ret_code", data.get("code", "")))
                 msg = str(data.get("msg") or data.get("message") or "")[:120]
-                if code == "0" or "成功" in msg or "在线" in msg:
+                if code == "0" or "成功" in msg or _already_online(msg):
                     return True, ""
                 return False, msg or t[:120]
             return None
@@ -753,7 +795,7 @@ class Keeper:
                 return True, ""
             msg_m = re.search(r"'msg'\s*:\s*(['\"])(.*?)\1\s*[,}]", t)
             msg = (msg_m.group(2) if msg_m else "")[:120]
-            if "在线" in msg:
+            if _already_online(msg):
                 return True, ""
             return False, msg or "服务器拒绝"
         # 3) 纯文本标记兜底（trouble-maker P1-9：HTML 门户页里常有"错误提示/
@@ -766,7 +808,9 @@ class Keeper:
                 return False, t[:120]
             if re.search(r"login_ok\s*=\s*false", t, re.I):
                 return False, t[:120]
-            if "login_ok" in t.lower() or "成功" in t:
+            # 英文门户短响应（评估 P-5）：\b 防 "unsuccessful" 误命中
+            if "login_ok" in t.lower() or "成功" in t \
+                    or re.search(r"\bsuccess", t, re.I):
                 return True, ""
             return False, t[:120]
         if re.search(r"login_ok\s*=\s*false", t, re.I):
@@ -780,6 +824,8 @@ class Keeper:
 
         物理栈钉 IP 直连（2026-11-04 实测：userflux 按**源 IP** 识别会话，
         无需 cookie——TUN 下绑定源 session 的 DNS 会失败，故走裸 socket）。
+        已知局限（评估 P-6）："按源 IP 认会话"是汕大实测行为；依赖会话
+        cookie 的部署会拿到登录页→解析空表。查流量按汕大校准，非普适承诺。
         """
         host, ip = self._portal_target()
         if not ip:
