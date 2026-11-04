@@ -532,5 +532,89 @@ check("托盘动作走注入回调", t11_tray_flux_and_log_use_injected_callback
 check("托盘不自行查流量", t11_tray_flux_does_not_fetch_itself)
 check("面板与托盘共用 Desk", t11_panel_flux_button_uses_same_desk)
 
+print("== 循环12：门户自动探测（少填：302 劫持页自报门户地址）==")
+
+
+def t12_parse_location_basic():
+    """302 Location → 门户基址（scheme+host），路径查询丢弃。"""
+    from keeper import parse_portal_location as P
+    assert P({"Location": "http://1.1.1.2/ac_portal/pc.html?ret=x"}) == "http://1.1.1.2"
+    assert P({"Location": "https://a.stu.edu.cn/portal/"}) == "https://a.stu.edu.cn"
+    assert P({"location": "http://1.1.1.2/"}) == "http://1.1.1.2", "header 大小写不敏感"
+
+
+def t12_parse_location_security_rejects():
+    """安全边界：非 http/https、环回、localhost、链路本地一律拒绝（防钓鱼重定向）。
+
+    注：校园门户本就住在私有段（1.1.1.2/10.x/172.16-31/28.x）——这些是产品
+    核心目标，不拒绝；但凭据绝不自动发送，探测阶段只做无凭据 GET 指纹验证。
+    """
+    from keeper import parse_portal_location as P
+    assert P({"Location": "ftp://1.1.1.2/"}) == ""
+    assert P({"Location": "javascript:alert(1)"}) == ""
+    assert P({"Location": "http://127.0.0.1:8080/"}) == ""
+    assert P({"Location": "http://localhost/"}) == ""
+    assert P({"Location": "http://169.254.1.1/"}) == ""
+    assert P({"Location": "/relative/path"}) == "", "相对 Location 不可信"
+    assert P({}) == ""
+
+
+check("Location 解析出门户基址", t12_parse_location_basic)
+check("Location 安全拒绝（scheme/环回/localhost/link-local）", t12_parse_location_security_rejects)
+
+
+def t12_detect_portal_happy():
+    """探测点被 302 劫持 + 登录页含 ac_portal 指纹 → 返回门户基址。"""
+    from keeper import detect_portal
+
+    calls = []
+
+    def fake_http(host, ip, path, **kw):
+        calls.append((host, path))
+        if "generate_204" in path:
+            return 302, {"Location": "http://1.1.1.2/ac_portal/pc.html"}, ""
+        return 200, {}, "<html>opr=pwdLogin ac_portal</html>"
+
+    got = detect_portal(_http=fake_http)
+    assert got == "http://1.1.1.2", got
+    assert any("pc.html" in c[1] or "login" in c[1] for c in calls), calls
+
+
+def t12_detect_portal_rejects_no_credential_leak():
+    """三条防线：已登录(204)→空；指纹不符→空；劫持到环回→空。绝不发凭据。"""
+    from keeper import detect_portal
+
+    def http_204(host, ip, path, **kw):
+        return 204, {}, ""
+    assert detect_portal(_http=http_204) == "", "已认证不该给出门户"
+
+    def http_fake_portal(host, ip, path, **kw):
+        if "generate_204" in path:
+            return 302, {"Location": "http://1.1.1.2/"}, ""
+        return 200, {}, "<html>router admin login</html>"  # 无 ac_portal 指纹
+    assert detect_portal(_http=http_fake_portal) == "", "指纹不符不得采信"
+
+    def http_loopback(host, ip, path, **kw):
+        return 302, {"Location": "http://127.0.0.1:9/"}, ""
+    assert detect_portal(_http=http_loopback) == "", "环回劫持拒绝"
+
+
+check("detect_portal 劫持指纹链", t12_detect_portal_happy)
+check("detect_portal 三防线不泄凭据", t12_detect_portal_rejects_no_credential_leak)
+
+
+def t12_lan_probe_derived_from_dns():
+    """通用化：内网探测地址从 campus_dns 网段推导，不再写死汕大 172.29。"""
+    from keeper import lan_probe_address as L
+    assert L("10.129.17.10") == "10.129.255.254"      # 汕大
+    assert L("192.168.1.1") == "192.168.255.254"      # 任意 192.168 学校
+    assert L("172.20.3.4") == "172.20.255.254"        # 其他 172 段学校
+    assert L("") == "172.29.255.254"                  # 未配置 → 兼容旧默认
+    assert L("not-an-ip") == "172.29.255.254"
+    assert L("2001:db8::1") == "172.29.255.254"       # IPv6 不支持 → 回退
+
+
+check("内网探测地址按 DNS 网段推导", t12_lan_probe_derived_from_dns)
+
 print(f"\n结果: PASS={len(PASS)} FAIL={len(FAIL)}")
 sys.exit(1 if FAIL else 0)

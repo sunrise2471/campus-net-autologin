@@ -187,16 +187,16 @@ def ensure_config(cfg: dict) -> dict | None:
 
 # ---------------- 物理栈 HTTP 客户端（TUN 共存核心） ----------------
 
-def physical_http(host: str, ip: str, path: str = "/", method: str = "GET",
-                  body: str = "", headers: dict | None = None,
-                  bind_ip: str = "", timeout: float = 4.0,
-                  use_tls: bool = False, verify: bool = False) -> tuple[int, str]:
-    """绕开 TUN 的 HTTP：绑定物理网卡源 + 钉死 IP（Host 头保持域名）。
+def _raw_http(host: str, ip: str, path: str = "/", method: str = "GET",
+              body: str = "", headers: dict | None = None,
+              bind_ip: str = "", timeout: float = 4.0,
+              use_tls: bool = False, verify: bool = False) -> tuple[int, dict, str]:
+    """绕开 TUN 的裸 HTTP，返回 (状态码, 响应头 dict, 响应体前 2KB)。
 
     2026-11-04 实测：TUN 接管系统 DNS（fake-ip），绑定源后域名解析也失败，
     故必须由调用方先用校园网 DNS（内网可达，不被 TUN 劫持）解析出真实 IP。
     verify=True 时启用证书校验（校园门户多为自签，默认 False；审查 P2-22
-    曾指出 ssl_verify 是死开关，现真正接入）。返回 (状态码, 响应体前 2KB)。
+    曾指出 ssl_verify 是死开关，现真正接入）。
     """
     port = 443 if use_tls else 80
     raw_sock = None
@@ -229,11 +229,17 @@ def physical_http(host: str, ip: str, path: str = "/", method: str = "GET",
                 break
             chunks.append(part)
         raw = b"".join(chunks).decode("utf-8", errors="replace")
-        status = int(raw.split(" ")[1]) if raw.startswith("HTTP") else 0
-        body_start = raw.find("\r\n\r\n") + 4
-        return status, raw[body_start:body_start + 2048]
+        head_part, _, resp_body = raw.partition("\r\n\r\n")
+        lines = head_part.split("\r\n")
+        status = int(lines[0].split(" ")[1]) if lines[0].startswith("HTTP") else 0
+        resp_headers = {}
+        for ln in lines[1:]:
+            k, sep, v = ln.partition(":")
+            if sep:
+                resp_headers[k.strip()] = v.strip()
+        return status, resp_headers, resp_body[:2048]
     except (OSError, ValueError) as exc:
-        return 0, f"{exc.__class__.__name__}"
+        return 0, {}, f"{exc.__class__.__name__}"
     finally:
         # 审查 P2-24：异常路径也须关 socket（长夜断网数千次失败探测不能靠 GC）
         if raw_sock is not None:
@@ -241,6 +247,46 @@ def physical_http(host: str, ip: str, path: str = "/", method: str = "GET",
                 raw_sock.close()
             except OSError:
                 pass
+
+
+def physical_http(host: str, ip: str, path: str = "/", method: str = "GET",
+                  body: str = "", headers: dict | None = None,
+                  bind_ip: str = "", timeout: float = 4.0,
+                  use_tls: bool = False, verify: bool = False) -> tuple[int, str]:
+    """_raw_http 的 (状态码, 响应体前 2KB) 视图（调用方大多不关心响应头）。"""
+    status, _, resp_body = _raw_http(host, ip, path, method, body, headers,
+                                     bind_ip, timeout, use_tls, verify)
+    return status, resp_body
+
+
+def detect_portal(probe_ips: str = "", bind_ip: str = "", timeout: float = 4.0,
+                  login_page: str = "", _http=None) -> str:
+    """校园网免填探测：未认证时公网请求被门户 302 劫持，Location 自报门户地址。
+
+    两道防线后才返回（凭据绝不在此链路发送，全程无凭据 GET）：
+    1) parse_portal_location 拒绝非 http/https、环回、localhost、链路本地；
+    2) GET 门户登录页验证 ac_portal/pwdLogin 指纹——钓鱼/路由器劫持页
+       过不了这关，宁缺毋滥返回 ""（已登录/不在校园网时同样返回 ""）。
+    """
+    _http = _http or _raw_http
+    ips = [x.strip() for x in (probe_ips or DEFAULTS["probe_ips"]).split(",") if x.strip()]
+    lp = (login_page or DEFAULTS["login_page"]).split("?")[0]
+    for ip in ips:
+        status, resp_headers, _ = _http(ip, ip, "/generate_204",
+                                        bind_ip=bind_ip, timeout=timeout)
+        if status not in (301, 302, 307, 308):
+            continue  # 204/404 = 已认证真实到达公网；0 = 不可达
+        base = parse_portal_location(resp_headers)
+        if not base:
+            continue
+        from urllib.parse import urlparse
+        u = urlparse(base)
+        phost = u.hostname
+        st2, _, body2 = _http(phost, phost, lp, bind_ip=bind_ip,
+                              timeout=timeout, use_tls=(u.scheme == "https"))
+        if st2 and ("ac_portal" in body2 or "pwdLogin" in body2):
+            return base
+    return ""
 
 
 def campus_dns_resolve(host: str, dns_ip: str = "10.129.17.10",
@@ -308,23 +354,82 @@ def campus_dns_resolve(host: str, dns_ip: str = "10.129.17.10",
     return ""
 
 
+def parse_portal_location(headers: dict) -> str:
+    """从未认证时门户劫持页的 302 Location 提取门户基址（scheme+host[:port]）。
+
+    安全边界（2026-11-04 通用化审查）：
+    - 仅接受 http/https；拒绝 javascript/ftp 等一切其他 scheme；
+    - 拒绝环回（127.x/::1）、localhost、链路本地（169.254.x）——这些永远
+      不是校园门户；
+    - 校园门户本就住在私有段（1.1.1.2/10.x/172.16-31/28.x），属产品目标，
+      不拒绝；凭据绝不在此阶段发送——detect_portal 只做无凭据 GET 指纹验证。
+    解析失败/不可信一律返回 ""（宁可不填，不猜）。
+    """
+    from urllib.parse import urlparse
+    loc = ""
+    for k, v in headers.items():
+        if k.lower() == "location":
+            loc = v.strip()
+            break
+    if not loc:
+        return ""
+    try:
+        u = urlparse(loc)
+    except ValueError:
+        return ""
+    if u.scheme not in ("http", "https") or not u.hostname:
+        return ""
+    host = u.hostname.lower()
+    if host == "localhost" or host.endswith(".localhost"):
+        return ""
+    try:
+        import ipaddress
+        ip = ipaddress.ip_address(host)
+        if ip.is_loopback or ip.is_link_local:
+            return ""
+    except ValueError:
+        pass  # 域名形态（如 a.stu.edu.cn）：放行，由后续指纹验证把关
+    port = f":{u.port}" if u.port else ""
+    return f"{u.scheme}://{host}{port}"
+
+
 # ---------------- 核心逻辑 ----------------
 
 FAKEIP_PREFIX = "28."  # Clash fake-ip 默认段（meta 组件 default-fake-ip-range）
 
 
-def discover_physical_ip() -> str:
+def lan_probe_address(campus_dns: str) -> str:
+    """从校园 DNS 推导"内网段形态"探测地址（UDP connect 不出包，仅供内核选路由）。
+
+    10.129.17.10 → 10.129.255.254；非 IPv4/空 → 汕大默认段形态（兼容旧行为）。
+    """
+    import ipaddress
+    try:
+        ip = ipaddress.ip_address(campus_dns or "")
+        if ip.version == 4:
+            b = ip.packed
+            return f"{b[0]}.{b[1]}.255.254"
+    except ValueError:
+        pass
+    return "172.29.255.254"
+
+
+def discover_physical_ip(campus_dns: str = "") -> str:
     """自动发现物理网卡 IPv4（源绑定探测用）。
 
     判据：有 IPv4、非 Loopback/169.254 APIPA、非 fake-ip 段（28.x）、
     有默认类网关语义（连向网关的 UDP socket 出口源）。
-    2026-11-04 实测：TUN 接管公网与 DNS，但 172.16/12 内网段仍走物理栈，
+    2026-11-04 实测：TUN 接管公网与 DNS，但校园内网段仍走物理栈，
     且绑定物理源可强制流量绕开 TUN —— 这是"代理共存"探测的根基。
+
+    通用化（v1.0 审查）：内网探测地址从 campus_dns 所在网段推导
+    （见 lan_probe_address），任何学校内网段都适用。
     """
     import ipaddress
+    probe = lan_probe_address(campus_dns)
     try:
         s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        s.connect(("172.29.255.254", 53))  # 任一内网网关形态地址；不出包
+        s.connect((probe, 53))  # 内网段形态地址；不出包
         src = s.getsockname()[0]
         s.close()
     except OSError:
@@ -389,7 +494,7 @@ class Keeper:
         if not bind:
             # TUN 共存（2026-11-04 定案）：自动发现物理网卡并源绑定，
             # 探测/登录走物理栈——TUN 接管公网与 DNS 后这是唯一真实路径
-            bind = discover_physical_ip()
+            bind = discover_physical_ip(str(self.cfg.get("campus_dns", "")))
             if bind:
                 self.log.info("物理栈探测源（自动发现）: %s", bind)
         if bind:
@@ -525,7 +630,7 @@ class Keeper:
         """
         if not campus_dns:
             campus_dns = DEFAULTS["campus_dns"]
-        bind_ip = discover_physical_ip()
+        bind_ip = discover_physical_ip(campus_dns)
         host = server.split("//")[-1].strip("/")
         ip = host if host.replace(".", "").isdigit() else campus_dns_resolve(host, campus_dns, bind_ip)
         if not ip:
