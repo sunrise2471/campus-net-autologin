@@ -1,0 +1,47 @@
+# -*- coding: utf-8 -*-
+"""可选 exe 出包命令生成器（面向不会 Python 的同学；主分发仍是源码）。
+
+本脚本只**生成并打印** PyInstaller 命令，不自行执行进程（安全边界：
+构建工具由用户显式运行，避免程序内 spawn 的注入面）。
+
+防误报措施（2026-11 调研）：--onedir（onefile 解压行为更易被杀软报毒）、
+--noconsole（无黑框）、PyInstaller≥4.3（EXE checksum）、显式 --name。
+未签名 exe 首次运行仍可能弹 SmartScreen——README 已写应对话术。
+
+用法：python build_exe.py 查看命令，复制执行；产物在 dist/campus-net-autologin/
+"""
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent
+APP_NAME = "campus-net-autologin"
+
+
+def build_command() -> list[str]:
+    """返回 PyInstaller 参数列表（全字面量，无任何外部输入参与构造）。"""
+    return [
+        sys.executable, "-m", "PyInstaller",
+        "--noconfirm", "--clean",
+        "--onedir", "--noconsole",
+        "--name", APP_NAME,
+        "--paths", str(ROOT),
+        "--hidden-import", "shell.app",
+        "--hidden-import", "shell.kernel_api",
+        "--hidden-import", "shell.credentials",
+        "--hidden-import", "shell.keeper_paths",
+        "--hidden-import", "autostart",
+        str(ROOT / "app_main.py"),
+    ]
+
+
+def main() -> None:
+    print("复制以下命令执行出包（需已 pip install pyinstaller）：\n")
+    for arg in build_command():
+        print(arg)
+    print(f"\n产物目录: {ROOT / 'dist' / APP_NAME}/")
+
+
+if __name__ == "__main__":
+    main()

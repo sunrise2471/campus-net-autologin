@@ -194,5 +194,29 @@ check("向导：引导生成配置", t5_wizard_generates_config)
 check("向导：无终端优雅退出", t5_wizard_headless_guides)
 check("向导：缺密码不覆盖已有", t5_existing_config_missing_password_reports)
 
+print("== 循环6：exe 出包脚本 ==")
+
+
+def t6_build_command_anti_false_positive():
+    """出包命令含防误报关键项：onedir（非 onefile）、windowed、显式入口。"""
+    import build_exe
+    cmd = build_exe.build_command()
+    joined = " ".join(cmd)
+    assert "--onedir" in joined and "--onefile" not in joined, "须 onedir（onefile 更易报毒）"
+    assert "--noconsole" in joined or "--windowed" in joined, "须窗口化（无黑框）"
+    assert "app_main.py" in joined, "入口须为 app_main"
+    assert "--name" in cmd, "须显式命名"
+
+
+def t6_build_command_no_shell_injection():
+    """命令是参数列表（无 shell 字符串拼接）。"""
+    import build_exe
+    cmd = build_exe.build_command()
+    assert isinstance(cmd, list) and all(isinstance(x, str) for x in cmd)
+
+
+check("出包命令含防误报措施", t6_build_command_anti_false_positive)
+check("出包命令为参数列表", t6_build_command_no_shell_injection)
+
 print(f"\n结果: PASS={len(PASS)} FAIL={len(FAIL)}")
 sys.exit(1 if FAIL else 0)
