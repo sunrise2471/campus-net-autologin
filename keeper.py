@@ -1066,8 +1066,12 @@ class Keeper:
         if secret:
             headers["Authorization"] = f"Bearer {secret}"
         try:
-            r1 = requests.post(base + "/cache/fakeip/flush", timeout=2, headers=headers)
-            r2 = requests.delete(base + "/connections", timeout=2, headers=headers)
+            # trust_env=False：环境变量 http_proxy 会把 loopback 请求绕道代理
+            # 节点（审查 P3-16），Clash 用户环境里几乎必踩
+            s = requests.Session()
+            s.trust_env = False
+            r1 = s.post(base + "/cache/fakeip/flush", timeout=2, headers=headers)
+            r2 = s.delete(base + "/connections", timeout=2, headers=headers)
             if r1.status_code < 400 and r2.status_code < 400:
                 self.log.info("已通知 Clash 内核清理 fake-ip 与死连接")
             else:

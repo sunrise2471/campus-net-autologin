@@ -116,6 +116,8 @@ class LogWindow(tk.Toplevel):
                  fg=FG_DIM, anchor="e").pack(side="right", padx=(8, 16))
 
         # 正文：自动换行（窗口窄也不会被顶出可视区）
+        self._hint = tk.Label(self, text="", font=DISPLAY_SMALL, bg=BG, fg=FG_DIM)
+        self._hint.pack(side="bottom", pady=(0, 8))   # 复用占位（勿在失败路径重复 new）
         self._text = tk.Text(self, bg=PANEL, fg=FG, font=MONO,
                              relief="flat", wrap="word", state="disabled")
         ybar = ttk.Scrollbar(self, orient="vertical", command=self._text.yview)
@@ -201,9 +203,7 @@ class LogWindow(tk.Toplevel):
                 import webbrowser
                 webbrowser.open(self.path.as_uri())
         except OSError as exc:
-            self._hint = tk.Label(self, text=f"无法打开：{exc}", font=DISPLAY_SMALL,
-                                  bg=BG, fg=FG_DIM)
-            self._hint.pack(side="bottom", pady=(0, 8))
+            self._hint.configure(text=f"无法打开：{exc}", fg="#d1a54a")
 
     def destroy(self) -> None:
         if self._after_id is not None:

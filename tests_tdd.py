@@ -1770,7 +1770,8 @@ def t24_bind_ip_rediscovered_on_portal_down():
         assert k.bind_ip == "198.51.100.9", \
             f"portal_down 应触发重发现，实际 bind_ip={k.bind_ip!r}"
         assert seen["n"] >= 1
-        # 节流：同一周期内不重复重发现
+        # 节流：同一周期内不重复重发现（显式设置时刻，断言不依赖两次 tick 的真实间隔）
+        k._bind_retry_at = __import__("time").monotonic()
         k.tick()
         assert seen["n"] == 1, f"重发现应节流，实际调用 {seen['n']} 次"
     finally:
@@ -2197,6 +2198,49 @@ check("自动探测消费 probe_path", t28_detect_portal_consumes_probe_path)
 check("Location 拒未指定/组播段", t28_portal_location_rejects_unspecified_multicast)
 check("向导空密码当场拒绝", t28_wizard_rejects_empty_password)
 check("scheme 大小写不敏感", t28_use_tls_case_insensitive)
+
+print("== 循环29：收尾打磨（clash 代理环境 / Desk 无桌面降级）==")
+
+
+def t29_clash_session_no_env_proxy():
+    """clash 联动不得吃环境代理：http_proxy 会把 loopback 请求绕道代理节点。"""
+    from unittest.mock import MagicMock, patch
+    import keeper as _k
+    k = _k.Keeper(_cfg(clash_api_url="http://127.0.0.1:9090"))
+    seen = {}
+
+    class FakeSession:
+        trust_env = True   # 实现若忘了关，这里就是活的
+        def post(self, *a, **kw):
+            seen["trust_env_post"] = self.trust_env
+            return MagicMock(status_code=200)
+        def delete(self, *a, **kw):
+            return MagicMock(status_code=200)
+
+    with patch.object(_k.requests, "Session", FakeSession):
+        k.clash_recover()
+    assert seen.get("trust_env_post") is False, \
+        f"Session.trust_env 必须为 False（环境代理会劫持 loopback 请求），实际 {seen}"
+
+
+def t29_desk_start_survives_no_display():
+    """无桌面会话（Tk 初始化失败）→ Desk.start() 不得白等 5 秒。"""
+    import time as _t
+    from unittest.mock import patch
+    import shell.desk as _d
+    d = _d.Desk()
+    try:
+        with patch("tkinter.Tk", side_effect=RuntimeError("no display")):
+            t0 = _t.monotonic()
+            d.start()
+            cost = _t.monotonic() - t0
+        assert cost < 2.0, f"Tk 不可用时 start() 应立即返回，实际耗时 {cost:.1f}s"
+    finally:
+        d.stop()
+
+
+check("clash 联动不吃环境代理", t29_clash_session_no_env_proxy)
+check("Desk 无桌面快速降级", t29_desk_start_survives_no_display)
 
 print(f"\n结果: PASS={len(PASS)} FAIL={len(FAIL)} SKIP={len(SKIP)}"
       + ("（真实门户项未启用）" if not LIVE and SKIP else ""))

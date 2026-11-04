@@ -52,23 +52,30 @@ class Desk:
             self._thread = None
 
     def _run(self) -> None:
-        import tkinter as tk
-        from .theme import apply_dark_ttk, lamp_photo
-        root = tk.Tk()
-        root.withdraw()
-        apply_dark_ttk(root)  # ttk 样式按根生效：不应用则日志窗滚动条是浅色原生条
-        self._icon = lamp_photo(master=root)  # 辅助窗统一状态灯（显式绑根，见 theme 注释）
-        root.iconphoto(True, self._icon)
-        self._root = root
-        root.after(POLL_MS, self._poll)
-        self._ready.set()
         try:
-            root.mainloop()
-        finally:
-            # 只 quit 不 destroy（实测 2026-11-04：后台线程的 Tk 根一旦显式
-            # destroy，进程退出时必报 Tcl_AsyncDelete 并以 rc=3 崩溃；不
-            # destroy 则无论引用在哪个线程都干净退出）。解释器随进程回收。
-            self._root = None
+            import tkinter as tk
+            from .theme import apply_dark_ttk, lamp_photo
+            root = tk.Tk()
+            root.withdraw()
+            apply_dark_ttk(root)  # ttk 样式按根生效：不应用则日志窗滚动条是浅色原生条
+            self._icon = lamp_photo(master=root)  # 辅助窗统一状态灯（显式绑根，见 theme 注释）
+            root.iconphoto(True, self._icon)
+            self._root = root
+            root.after(POLL_MS, self._poll)
+            self._ready.set()
+            try:
+                root.mainloop()
+            finally:
+                # 只 quit 不 destroy（实测 2026-11-04：后台线程的 Tk 根一旦显式
+                # destroy，进程退出时必报 Tcl_AsyncDelete 并以 rc=3 崩溃；不
+                # destroy 则无论引用在哪个线程都干净退出）。解释器随进程回收。
+                self._root = None
+        except Exception as exc:  # noqa: BLE001 无桌面会话（RDP/服务/会话未就绪）
+            # Tk 起不来时置位 _ready 让 start() 立即返回——否则白等 5 秒
+            # （审查 P3-13）；托盘气泡兜底日志
+            import logging
+            logging.getLogger("keeper").warning("辅助窗宿主不可用（%s），降级托盘气泡", exc)
+            self._ready.set()
 
     # ---------------- 外部线程入口 ----------------
 
