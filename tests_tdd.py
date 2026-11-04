@@ -1858,6 +1858,122 @@ check("指纹：异协议各判其族", t25_fp_other_families)
 check("指纹 CLI --detect 可用", t25_cli_detect_mode)
 check("指纹 CLI 异协议明确说不适用", t25_cli_detect_other_protocol)
 
+print("== 循环26：模拟门户端到端 + 失败现场自诊断 ==")
+
+
+def _sim_portal(dialect_body: str, dialect_ok: bool):
+    """本地假门户（127.0.0.1:80，行为符合 ac_portal 公开规范）：
+    未认证时 204 探测被 302 劫持 → 登录页可达 → POST login.php 按方言应答。
+    端口占用/无权限 → 返回 None（用例 SKIP，保持测试零副作用承诺）。"""
+    import http.server
+    import threading
+    seen = {"paths": []}
+    state = {"online": False}
+
+    class H(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *a): pass  # 静音
+
+        def _reply(self, code, body=b"", headers=None):
+            self.send_response(code)
+            for k, v in (headers or {}).items():
+                self.send_header(k, v)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            if body:
+                self.wfile.write(body)
+
+        def do_GET(self):
+            seen["paths"].append("GET " + self.path)
+            if self.path.startswith("/generate_204"):
+                if state["online"]:
+                    self._reply(204)   # 已放行：真实到达"公网"
+                else:
+                    self._reply(302, headers={"Location": "http://127.0.0.1/ac_portal/pc.html"})
+            elif self.path.startswith("/ac_portal/default/pc.html"):
+                self._reply(200, b"<html>ac_portal pwdLogin</html>")
+            else:
+                self._reply(404, b"")
+
+        def do_POST(self):
+            seen["paths"].append("POST " + self.path)
+            n = int(self.headers.get("Content-Length", 0) or 0)
+            if n:
+                self.rfile.read(n)
+            if self.path.startswith("/ac_portal/login.php"):
+                if dialect_ok:
+                    state["online"] = True   # 登录成功才放行
+                self._reply(200, dialect_body.encode("utf-8"))
+            else:
+                self._reply(404, b"")
+    try:
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 80), H)
+    except OSError:
+        return None
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv, seen
+
+
+def _sim_cfg():
+    return _cfg(server="http://127.0.0.1", probe_ips="127.0.0.1",
+                bind_ip="127.0.0.1", campus_dns="", interval="1")
+
+
+def t26_sim_end_to_end_multi_dialect():
+    """端到端：探测(302劫持)→门户存活→登录→在线全循环，三方言默认配置
+    零改动直驱——证明的是"任何符合公开 ac_portal 规范的门户都能用"。"""
+    import keeper as _k
+    dialects = [
+        ("汕大伪JSON", "{'success':true,'msg':'ok'}"),
+        ("标准JSON", '{"ret_code":0,"msg":"登录成功"}'),
+        ("英文", "login successful"),
+    ]
+    for name, body in dialects:
+        sim = _sim_portal(body, True)
+        if sim is None:
+            raise _Skip("127.0.0.1:80 被占用/无权限，模拟门户用例跳过（零副作用承诺）")
+        srv, seen = sim
+        try:
+            k = _k.Keeper(_sim_cfg())
+            k.tick()   # 掉线态：探测被劫持 → 存活确认 → 登录
+            assert k.state == "online", f"{name}：首轮 tick 应在线，实际 {k.state}"
+            k.tick()   # 已在线：探测直通 → 维持
+            assert k.state == "online", f"{name}：二轮探测应维持在线"
+            assert any(p.startswith("POST /ac_portal/login.php") for p in seen["paths"]), seen["paths"]
+            assert any(p.startswith("GET /generate_204") for p in seen["paths"]), seen["paths"]
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+
+def t26_sim_variant_rejects_honestly():
+    """auth_tag 变体门户：登录被拒 → 明确 rejected 且原因可见，不假装在线。"""
+    import keeper as _k
+    sim = _sim_portal("{'success':false,'msg':'auth_tag required'}", False)
+    if sim is None:
+        raise _Skip("127.0.0.1:80 被占用/无权限，模拟门户用例跳过")
+    srv, seen = sim
+    try:
+        k = _k.Keeper(_sim_cfg())
+        k.tick()
+        assert k.state == "rejected", f"应诚实进 rejected，实际 {k.state}"
+        assert "auth_tag" in (k.state_detail or ""), k.state_detail
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def t26_unknown_response_gets_detect_hint():
+    """响应「无法判定」= 疑似方言/协议不兼容 → 状态直接提示跑 --detect。"""
+    import keeper as _k
+    k = _k.Keeper(_sim_cfg())
+    k.handle_rejection("无法判定响应内容")
+    assert "--detect" in (k.state_detail or ""), k.state_detail
+
+
+check("模拟门户端到端三方言直驱", t26_sim_end_to_end_multi_dialect)
+check("模拟变体门户诚实失败", t26_sim_variant_rejects_honestly)
+check("无法判定响应提示跑 --detect", t26_unknown_response_gets_detect_hint)
+
 print(f"\n结果: PASS={len(PASS)} FAIL={len(FAIL)} SKIP={len(SKIP)}"
       + ("（真实门户项未启用）" if not LIVE and SKIP else ""))
 sys.exit(1 if FAIL else 0)

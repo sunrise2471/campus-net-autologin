@@ -1128,9 +1128,14 @@ class Keeper:
             wait = self.reject_backoff
         self.reject_until = time.monotonic() + wait
         safe = self._redact(msg)
+        detail = safe
+        if "无法判定" in msg:
+            # 失败现场自诊断：响应判不了多半是方言/协议不兼容（2026-11-04 协议族
+            # 调研），把下一步动作送到用户眼前，而不是让他去翻文档。
+            detail += "（疑似门户不兼容：运行 python compat_check.py --detect <登录页样本> 判定，见 README「适用范围与异校适配」）"
         self.log.warning("登录被拒（%s退避 %s 秒）：%s",
-                         "瞬态" if transient else "硬性", int(wait), safe)
-        self.set_state("rejected", safe)
+                         "瞬态" if transient else "硬性", int(wait), detail)
+        self.set_state("rejected", detail)
 
     def run(self) -> None:
         """常驻主循环：先探测再等待（启动即测，不留假在线窗口）。"""
