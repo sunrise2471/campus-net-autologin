@@ -495,17 +495,6 @@ class Keeper:
     def __init__(self, cfg: dict) -> None:
         self.cfg = cfg
         self.log = logging.getLogger("keeper")
-        self.form = {**FORM_BASE, "userName": cfg["username"], "pwd": cfg["password"],
-                     **load_form_extras()}
-        self.interval = clamp(float(cfg["interval"]), 1, 300, "interval")
-        self.probe_timeout = clamp(float(cfg["probe_timeout"]), 1, 15, "probe_timeout")
-        self.reject_backoff = clamp(float(cfg["reject_backoff"]), 60, 86400, "reject_backoff")
-        self.transient_backoff = clamp(float(cfg["transient_backoff"]), 5, 600, "transient_backoff")
-        self.portal_down_wait = clamp(float(cfg["portal_down_wait"]), 5, 600, "portal_down_wait")
-        # 登录超时独立（P1-7：门户 RADIUS 后端 3-6 秒才回，复用 probe_timeout
-        # 会"向导测过、守护老超时"）；0/缺省 = 自适应 max(6, 2×probe_timeout)
-        _lt = float(cfg.get("login_timeout", "0") or 0)
-        self.login_timeout = clamp(_lt, 6, 60, "login_timeout") if _lt else max(6.0, 2 * self.probe_timeout)
         self.reject_until = 0.0  # time.monotonic() 基准，避免墙钟回拨延长退避
         self.suspect = 0         # 连续"登录成功但探测仍失败"计数（登录风暴熔断）
         self.transient_streak = 0  # 连续瞬态拒绝计数（升级防风暴）
@@ -521,7 +510,35 @@ class Keeper:
         self.force_evt = threading.Event()
         self.stop_evt = threading.Event()
         self.state_listeners = []  # 多播（审查 P2-30：面板 on_change 不得顶掉托盘 refresh）
+        self._derive_runtime()
         self._resolve_bind_ip()
+
+    def _derive_runtime(self) -> None:
+        """cfg → 运行时参数（钳位/表单）。__init__ 与 apply_config 共用，
+        保证热重载与冷启动推导出完全一致的状态（单一来源）。"""
+        cfg = self.cfg
+        self.form = {**FORM_BASE, "userName": cfg["username"], "pwd": cfg["password"],
+                     **load_form_extras()}
+        self.interval = clamp(float(cfg["interval"]), 1, 300, "interval")
+        self.probe_timeout = clamp(float(cfg["probe_timeout"]), 1, 15, "probe_timeout")
+        self.reject_backoff = clamp(float(cfg["reject_backoff"]), 60, 86400, "reject_backoff")
+        self.transient_backoff = clamp(float(cfg["transient_backoff"]), 5, 600, "transient_backoff")
+        self.portal_down_wait = clamp(float(cfg["portal_down_wait"]), 5, 600, "portal_down_wait")
+        # 登录超时独立（P1-7：门户 RADIUS 后端 3-6 秒才回，复用 probe_timeout
+        # 会"向导测过、守护老超时"）；0/缺省 = 自适应 max(6, 2×probe_timeout)
+        _lt = float(cfg.get("login_timeout", "0") or 0)
+        self.login_timeout = clamp(_lt, 6, 60, "login_timeout") if _lt else max(6.0, 2 * self.probe_timeout)
+
+    def apply_config(self, cfg: dict) -> None:
+        """设置页热重载（保存即生效）：重新推导运行时参数、失效门户 DNS
+        缓存、重算物理源，并立即触发一次重连让新配置上岗。"""
+        self.cfg = cfg
+        self._derive_runtime()
+        with self.net_lock:
+            self._portal_ip = ""   # server/campus_dns 可能变了，缓存作废
+            self._portal_ip_at = 0.0
+        self._resolve_bind_ip()
+        self.request_reconnect()
 
     def add_state_listener(self, cb) -> None:
         self.state_listeners.append(cb)

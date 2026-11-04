@@ -58,6 +58,14 @@ class Kernel(Protocol):
         """自动探测校园门户基址（未认证劫持页）；探测不到返回 ""。"""
         ...
 
+    def get_settings(self) -> dict:
+        """设置页回显：当前生效的配置 dict（键同 config.ini）。"""
+        ...
+
+    def save_settings(self, values: dict) -> None:
+        """设置页保存：持久化并立即生效（实现方负责热重载）。"""
+        ...
+
 
 class MockKernel:
     """外壳开发的假内核：状态自动轮换，无需网络。"""
@@ -116,3 +124,9 @@ class MockKernel:
 
     def detect_portal(self) -> str:
         return "http://1.1.1.2"
+
+    def get_settings(self) -> dict:
+        return {"interval": "3", "probe_timeout": "3", "campus_dns": "10.129.17.10"}
+
+    def save_settings(self, values: dict) -> None:
+        self._detail = f"已保存设置（演示）：{sorted(values)}"

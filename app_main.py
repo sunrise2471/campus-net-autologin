@@ -78,6 +78,16 @@ class KeeperFacade:
         save_config(k.cfg)  # 增量写，保留 [form]（审查 P1-10）
         k.request_reconnect()  # 改完立即用新凭据重连（审查 P1-14）
 
+    def get_settings(self) -> dict:
+        return dict(self.k.cfg)
+
+    def save_settings(self, values: dict) -> None:
+        """设置页保存：合并 cfg → ini 持久化 → 热重载（保存即生效）。"""
+        k = self.k
+        k.cfg.update({kk: str(vv) for kk, vv in values.items()})
+        save_config(k.cfg)
+        k.apply_config(dict(k.cfg))
+
 
 class SetupFacade:
     """无配置时的向导内核替身：test/save 不依赖运行中的 keeper。"""
@@ -108,6 +118,14 @@ class SetupFacade:
         stored = _store_password(username, password)
         cfg = load_config()  # 增量：基于现有配置改，不重建（审查 P1-11）
         cfg.update({"username": username, "server": server, "password": stored})
+        save_config(cfg)
+
+    def get_settings(self) -> dict:
+        return load_config()
+
+    def save_settings(self, values: dict) -> None:
+        cfg = load_config()
+        cfg.update({kk: str(vv) for kk, vv in values.items()})
         save_config(cfg)
 
 

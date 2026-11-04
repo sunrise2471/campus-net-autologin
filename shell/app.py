@@ -21,6 +21,24 @@ from .theme import (BG, PANEL, PANEL_EDGE, FG, FG_DIM,  # noqa: E402
                     MONO, DISPLAY, DISPLAY_BOLD, DISPLAY_SMALL)
 
 
+def _style_dark(root: tk.Tk) -> None:
+    """ttk 控件暗色化：输入框/下拉框与面板同底同字（白底太割裂）。"""
+    st = ttk.Style(root)
+    try:
+        st.theme_use("clam")
+    except tk.TclError:
+        pass
+    st.configure("TEntry", fieldbackground=PANEL, foreground=FG,
+                 insertcolor=FG, bordercolor=PANEL_EDGE, lightcolor=PANEL,
+                 darkcolor=PANEL)
+    st.configure("TCombobox", fieldbackground=PANEL, background=PANEL,
+                 foreground=FG, arrowcolor=FG, selectbackground=PANEL,
+                 selectforeground=FG, bordercolor=PANEL_EDGE,
+                 lightcolor=PANEL, darkcolor=PANEL)
+    st.map("TCombobox", fieldbackground=[("readonly", PANEL)],
+           foreground=[("readonly", FG)])
+
+
 class Shell(tk.Tk):
     """主窗口：状态仪表 + 操作区 + 设置表单（隐藏式）。"""
 
@@ -32,13 +50,16 @@ class Shell(tk.Tk):
         self._last_state = None
         self.title("campus-net-autologin")
         self.configure(bg=BG)
-        self.geometry("420x520")
-        self.resizable(False, False)
+        _style_dark(self)
+        self.geometry("420x680")  # 含网络设置区；向导模式隐藏仪表后仍自适应
+        self.resizable(False, True)
         self.attributes("-topmost", False)
         self._build()
         self._banner = None
         if getattr(kernel, "needs_setup", False):
             self._enter_wizard()
+        self.update_idletasks()  # 初始高度贴合内容（"保存设置"不贴边）
+        self.geometry(f"420x{max(self.winfo_reqheight(), 520)}")
         self._poll()
 
     # ---------------- 布局 ----------------
@@ -92,6 +113,62 @@ class Shell(tk.Tk):
         self._button(row, "打开日志", self._on_log).pack(
             side="left", expand=True, fill="x", padx=(6, 0))
         form.columnconfigure(1, weight=1)
+
+        # 网络设置（通用化：适配新学校不必碰 config.ini；常用 4 项 + 高级折叠）
+        net = tk.LabelFrame(self, text=" 网络设置 ", font=DISPLAY, bg=BG,
+                            fg=FG_DIM, highlightbackground=PANEL_EDGE, bd=0)
+        net.pack(fill="x", padx=20, pady=(10, 0))
+        self._labeled(net, "校园 DNS", "e_dns", 0)
+        self._labeled(net, "探测间隔", "e_interval", 1)
+        self._labeled(net, "探测超时", "e_ptimeout", 2)
+        self._labeled(net, "绑定网卡", "e_bindip", 3)
+        # 高级设置：常驻隐藏小窗（建时 withdraw；开=deiconify，关=withdraw）。
+        # 内嵌展开会把主面板撑出屏幕（截图实测 1057px），独立小窗与辅助窗
+        # 模型一致且字段常驻，关窗不丢编辑内容。
+        self._adv_win = tk.Toplevel(self)
+        self._adv_win.title("高级设置")
+        self._adv_win.configure(bg=BG)
+        self._adv_win.geometry("420x540")
+        self._adv_win.resizable(False, True)
+        self._adv_win.protocol("WM_DELETE_WINDOW", self._adv_win.withdraw)
+        self._adv_win.withdraw()
+        self._adv = tk.Frame(self._adv_win, bg=BG)
+        self._adv.pack(fill="both", expand=True, padx=6, pady=(10, 6))
+        adv_fields = [
+            ("probe_ips", "探测锚点", "e_probeips"),
+            ("login_page", "登录页路径", "e_loginpage"),
+            ("user_agent", "浏览器标识", "e_ua"),
+            ("ssl_verify", "证书校验", "e_ssl"),
+            ("login_timeout", "登录超时", "e_ltimeout"),
+            ("reject_backoff", "拒登退避", "e_reject"),
+            ("transient_backoff", "瞬态退避", "e_transient"),
+            ("portal_down_wait", "门户等待", "e_portaldown"),
+            ("clash_api_url", "Clash 地址", "e_clash"),
+            ("clash_api_secret", "Clash 密钥", "e_clashsecret"),
+        ]
+        for i, (_key, label, attr) in enumerate(adv_fields):
+            tk.Label(self._adv, text=label, font=DISPLAY, bg=BG, fg=FG_DIM).grid(
+                row=i, column=0, sticky="w", padx=(12, 6), pady=3)
+            if attr == "e_ssl":
+                e = ttk.Combobox(self._adv, values=("true", "false"),
+                                 state="readonly", width=14, font=DISPLAY)
+            else:
+                e = ttk.Entry(self._adv, font=DISPLAY)
+            e.grid(row=i, column=1, sticky="ew", padx=(0, 12), pady=3)
+            setattr(self, attr, e)
+        self._adv.columnconfigure(1, weight=1)
+        tk.Label(self._adv_win, text="改完点主面板的\"保存设置\"一并生效",
+                 font=DISPLAY_SMALL, bg=BG, fg=FG_DIM).pack(side="bottom",
+                                                            pady=(0, 10))
+        self._adv_btn = self._button(net, "高级设置…", self._toggle_adv)
+        self._adv_btn.grid(row=15, column=0, columnspan=3, sticky="ew",
+                           padx=12, pady=(2, 6))
+        row2 = tk.Frame(net, bg=BG)
+        row2.grid(row=16, column=0, columnspan=3, sticky="ew", padx=12, pady=(2, 10))
+        self._button(row2, "保存设置", self._on_save_settings).pack(
+            side="left", expand=True, fill="x")
+        net.columnconfigure(1, weight=1)
+        self._load_settings()
 
         # 底部：透明度声明行
         tk.Label(self, text="仅自动化本人账号登录 · 不绕过任何计费限制",
@@ -148,6 +225,65 @@ class Shell(tk.Tk):
         else:
             self._detect_hint.config(
                 text="没探测到（可能已登录或不在校园网），请手动填写", fg="#e8c24a")
+
+    def _toggle_adv(self):
+        if self._adv_win.winfo_viewable():
+            self._adv_win.withdraw()
+        else:
+            self._adv_win.deiconify()
+            self._adv_win.lift()
+
+    # 设置页字段 → cfg 键映射（数字字段空值=不改；字符串空值=清除/自动）
+    _SETTING_FIELDS = [
+        ("campus_dns", "e_dns", False), ("interval", "e_interval", True),
+        ("probe_timeout", "e_ptimeout", True), ("bind_ip", "e_bindip", False),
+        ("probe_ips", "e_probeips", False), ("login_page", "e_loginpage", False),
+        ("user_agent", "e_ua", False), ("ssl_verify", "e_ssl", False),
+        ("login_timeout", "e_ltimeout", True), ("reject_backoff", "e_reject", True),
+        ("transient_backoff", "e_transient", True),
+        ("portal_down_wait", "e_portaldown", True),
+        ("clash_api_url", "e_clash", False), ("clash_api_secret", "e_clashsecret", False),
+    ]
+
+    def _load_settings(self) -> None:
+        cfg = {}
+        try:
+            cfg = self.kernel.get_settings()
+        except Exception:  # noqa: BLE001 假内核/旧内核：字段留空即可
+            pass
+        # 凭据区回显账号与服务器（密码不回显——keyring 里，留空即不改）
+        for attr, key in (("e_user", "username"), ("e_server", "server")):
+            e = getattr(self, attr)
+            e.delete(0, "end")
+            e.insert(0, str(cfg.get(key, "")))
+        for _key, attr, _num in self._SETTING_FIELDS:
+            e = getattr(self, attr)
+            e.delete(0, "end")
+            val = str(cfg.get(_key, "")) if not isinstance(e, ttk.Combobox) else \
+                ("true" if str(cfg.get(_key, "false")).lower() == "true" else "false")
+            e.insert(0, val)
+
+    def _on_save_settings(self) -> None:
+        values: dict[str, str] = {}
+        for key, attr, numeric in self._SETTING_FIELDS:
+            e = getattr(self, attr)
+            v = e.get().strip() if not isinstance(e, ttk.Combobox) else e.get()
+            if numeric and v:
+                try:
+                    float(v)
+                except ValueError:
+                    messagebox.showerror("填写不合法",
+                                         f"「{key}」必须是数字，当前：{v}", parent=self)
+                    return
+            if numeric and not v:
+                continue  # 数字字段留空 = 保持原值
+            values[key] = v
+        try:
+            self.kernel.save_settings(values)
+        except Exception as exc:  # noqa: BLE001 写配置失败要说人话
+            messagebox.showerror("保存失败", str(exc), parent=self)
+            return
+        messagebox.showinfo("已保存", "设置已保存并立即生效", parent=self)
 
     # ---------------- 状态渲染（克制动效：仅切换时一次颜色过渡） ----------------
 

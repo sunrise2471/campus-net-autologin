@@ -831,6 +831,117 @@ check("L2 探测 60 秒节流", t14_l2_probe_throttled)
 check("ini 值首尾空白清洗", t14_config_values_stripped)
 check("请求头换行注入拒发", t14_header_injection_guard)
 
+print("== 循环15：设置页（常用 4 项 + 高级折叠，保存即生效）==")
+
+
+def t15_apply_config_hot_reload():
+    """apply_config：重钳位运行时参数、失效 DNS 缓存、触发立即重连。"""
+    from keeper import DEFAULTS, Keeper
+    cfg = dict(DEFAULTS)
+    cfg.update({"username": "u", "password": "p", "interval": "3"})
+    k = Keeper(cfg)
+    assert k.interval == 3
+    k._portal_ip = "1.2.3.4"
+    cfg2 = dict(cfg)
+    cfg2["interval"] = "10"
+    k.apply_config(cfg2)
+    assert k.interval == 10, "热重载未生效"
+    assert k._portal_ip == "", "门户 DNS 缓存须失效"
+    assert k.force_evt.is_set(), "应触发一次立即重连"
+
+
+def t15_facade_save_settings():
+    """KeeperFacade.save_settings：ini 持久化 + 热重载同时成立。"""
+    import app_main
+    import shell.keeper_paths as _kp
+    tmp = Path(tempfile.mkdtemp()) / "config.ini"
+    old_cfg, old_p = _km.CONFIG_FILE, _kp.CONFIG_FILE
+    _km.CONFIG_FILE = tmp
+    _kp.CONFIG_FILE = tmp
+    try:
+        cfg = dict(_km.DEFAULTS)
+        cfg.update({"username": "u", "password": "p"})
+        _km.save_config(cfg)
+        k = _km.Keeper(cfg)
+        f = app_main.KeeperFacade(k)
+        f.save_settings({"interval": "7", "campus_dns": "10.0.0.1"})
+        assert k.interval == 7, "热重载未生效"
+        assert k.cfg["campus_dns"] == "10.0.0.1"
+        re_read = _km.load_config()
+        assert re_read["interval"] == "7", "ini 未持久化"
+    finally:
+        _km.CONFIG_FILE = old_cfg
+        _kp.CONFIG_FILE = old_p
+
+
+def t15_shell_settings_page():
+    """设置页：常用 4 项可编辑，保存把结构化值交给内核 facade。"""
+    import tkinter as tk
+    import shell.app as app_mod
+    from shell.app import Shell
+
+    saved = []
+    orig_info = app_mod.messagebox.showinfo
+    orig_err = app_mod.messagebox.showerror
+    app_mod.messagebox.showinfo = lambda *a, **k: None
+    app_mod.messagebox.showerror = lambda *a, **k: saved.append(("error", a))
+    try:
+        class K:
+            needs_setup = False
+
+            def snapshot(self):
+                return {"state": "online", "detail": "", "interval": 3,
+                        "reject_remaining": 0}
+
+            def save_settings(self, values):
+                saved.append(values)
+
+            def fetch_flux(self):
+                return {}
+
+            def force_reconnect(self): ...
+            def on_change(self, cb): ...
+            def save_credentials(self, *a): ...
+            def test_credentials(self, *a):
+                return True, "ok"
+
+            def detect_portal(self):
+                return ""
+
+        win = Shell(K())
+        win.attributes("-alpha", 0.0)
+        win._adv_win.attributes("-alpha", 0.0)  # 高级小窗也隐身（测试不闪屏）
+        win.update()
+        # 高级设置按钮：开→可见，再点→隐藏（常驻窗关不丢内容）
+        win._toggle_adv()
+        win.update()
+        assert win._adv_win.winfo_viewable(), "高级设置按钮应打开小窗"
+        win._toggle_adv()
+        win.update()
+        assert not win._adv_win.winfo_viewable(), "再点应隐藏小窗"
+        win.e_dns.delete(0, "end")
+        win.e_dns.insert(0, "10.1.2.3")
+        win.e_interval.delete(0, "end")
+        win.e_interval.insert(0, "5")
+        win._on_save_settings()
+        assert saved and saved[0]["campus_dns"] == "10.1.2.3", saved
+        assert saved[0]["interval"] == "5", saved
+        # 非法数字应报错而不是崩
+        saved.clear()
+        win.e_interval.delete(0, "end")
+        win.e_interval.insert(0, "abc")
+        win._on_save_settings()
+        assert saved and saved[0][0] == "error", "非法数字须弹错"
+        win.destroy()
+    finally:
+        app_mod.messagebox.showinfo = orig_info
+        app_mod.messagebox.showerror = orig_err
+
+
+check("apply_config 热重载", t15_apply_config_hot_reload)
+check("facade.save_settings 持久化+热载", t15_facade_save_settings)
+check("设置页收集并校验", t15_shell_settings_page)
+
 print(f"\n结果: PASS={len(PASS)} FAIL={len(FAIL)} SKIP={len(SKIP)}"
       + ("（真实门户项未启用）" if not LIVE and SKIP else ""))
 sys.exit(1 if FAIL else 0)
