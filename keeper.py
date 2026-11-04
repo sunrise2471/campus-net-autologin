@@ -249,9 +249,9 @@ def campus_dns_resolve(host: str, dns_ip: str = "10.129.17.10",
 
     审查 P2-25：回验事务 ID + 全程边界检查，畸形/串包应答一律拒绝。
     """
-    import random
+    import secrets
     import struct
-    qid = random.getrandbits(16)
+    qid = secrets.randbits(16)  # 事务 ID 须不可预测（防 DNS 应答伪造），CSPRNG
     sock = None
     try:
         q = struct.pack(">HHHHHH", qid, 0x0100, 1, 0, 0, 0)
