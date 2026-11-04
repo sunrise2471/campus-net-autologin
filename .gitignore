@@ -1,11 +1,12 @@
-# 本地私密/运行时产物——绝不提交
-config.ini
-keeper.log*
-cookies.pkl
-credentials.json
 
 # Python
-__pycache__/
+# 本地私密/运行时产物——绝不提交
 *.py[cod]
 .venv/
+__pycache__/
+config.ini
+cookies.pkl
+credentials.json
+keeper.lock
+keeper.log*
 venv/
