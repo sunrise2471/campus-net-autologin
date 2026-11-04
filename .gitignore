@@ -10,3 +10,6 @@ credentials.json
 keeper.lock
 keeper.log*
 venv/
+dist/
+build/
+*.spec
