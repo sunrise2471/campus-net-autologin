@@ -136,7 +136,7 @@ class LogWindow(tk.Toplevel):
         self.unbind("<Map>")
 
     def _style(self) -> None:
-        """行首级别着色：WARNING 描边黄、ERROR 红、DEBUG 灰（看一眼定位异常）。"""
+        """行首级别着色：WARNING 黄、ERROR 红（看一眼定位异常）。"""
         self._text.tag_configure("warn", foreground="#e8c24a", lmargin1=0,
                                  lmargin2=0)
         self._text.tag_configure("error", foreground="#e06c6c")

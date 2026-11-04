@@ -116,6 +116,7 @@ def assemble(cfg):
     keeper = Keeper(cfg)
     facade = KeeperFacade(keeper)
     panel_ref = {"win": None}
+    panel_lock = threading.Lock()  # 连点"打开面板"防双窗（P2-22）
 
     # 辅助窗口宿主：托盘"查流量/查看日志"与面板按钮共用同一实现
     # （2026-11-04 用户反馈：托盘气泡常被 Win11 吞掉、记事本看日志体验差）
@@ -124,14 +125,20 @@ def assemble(cfg):
     desk.start()
 
     def panel_factory():
-        # 单例面板：已开则置顶，不重复开窗（审查 P2-23）
-        if panel_ref["win"] is not None:
-            try:
-                panel_ref["win"].lift(); panel_ref["win"].focus_force(); return
-            except Exception:  # noqa: BLE001
-                panel_ref["win"] = None
+        # 单例面板：已开则置顶，不重复开窗（审查 P2-23；P2-22 补锁防连点双窗）
+        with panel_lock:
+            cur = panel_ref["win"]
+            if cur is not None:
+                if cur != "pending":
+                    try:
+                        cur.lift(); cur.focus_force()
+                    except Exception:  # noqa: BLE001
+                        pass
+                return
+            panel_ref["win"] = "pending"
 
         def _run():
+            win = None
             try:
                 from shell.app import Shell
                 win = Shell(facade, desk=desk)
@@ -157,17 +164,17 @@ def assemble(cfg):
 
 def _effective_config():
     """解析配置并还原 keyring 密码；明文遗留则迁移；凭据缺失返回 (cfg, False)。"""
-    from shell.credentials import load_password, save_password
+    from shell.credentials import load_password, save_password, PLACEHOLDER
     cfg = load_config()
     user = cfg.get("username", "")
     pwd = cfg.get("password", "")
-    if pwd == "<keyring>":
+    if pwd == PLACEHOLDER:
         cfg["password"] = load_password(user)  # 凭据丢失则空 → 触发向导（审查 P1-9）
     elif pwd and user:
         # 明文遗留（旧版/控制台首跑）→ 迁移进 keyring，ini 改占位
         try:
             save_password(user, pwd)
-            cfg["password"] = "<keyring>"
+            cfg["password"] = PLACEHOLDER
             save_config(cfg)
         except Exception as exc:  # noqa: BLE001 keyring 不可用则保留明文，仍可用
             logging.getLogger("keeper").warning(

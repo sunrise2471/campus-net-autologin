@@ -149,14 +149,6 @@ class Shell(tk.Tk):
             self._detect_hint.config(
                 text="没探测到（可能已登录或不在校园网），请手动填写", fg="#e8c24a")
 
-    def _exit_wizard(self):
-        if self._banner is not None:
-            self._banner.destroy()
-            self._banner = None
-        self.card.pack(fill="x", padx=20, pady=(20, 12), before=self.btns)
-        self.telemetry.pack(fill="x", padx=22, before=self.btns)
-        self._last_state = None  # 强制下次 poll 重绘状态
-
     # ---------------- 状态渲染（克制动效：仅切换时一次颜色过渡） ----------------
 
     def _poll(self):
@@ -215,15 +207,14 @@ class Shell(tk.Tk):
             messagebox.showerror("测试失败", msg or "未知错误", parent=self)
             return
         self.kernel.save_credentials(user, pwd, server)
-        extra = ""
-        if hasattr(self.kernel, "apply_credentials"):
-            started, start_msg = self.kernel.apply_credentials()
-            if not started:
-                messagebox.showerror("已保存但守护未启动", start_msg, parent=self)
-                return
-            extra = f"\n{start_msg}"
-            self._exit_wizard()
-        messagebox.showinfo("已保存", (msg or "凭据校验通过") + extra, parent=self)
+        # 向导保存成功 → 关窗交棒：app_main 启动环检测到凭据就绪即拉起守护
+        # （少操作：保存后无需手动关窗；trouble-maker P2-7 顺带清掉
+        # apply_credentials 死分支与孤儿 _exit_wizard）
+        if getattr(self.kernel, "needs_setup", False):
+            messagebox.showinfo("已保存", "登录验证通过，守护即将开始工作", parent=self)
+            self.destroy()
+            return
+        messagebox.showinfo("已保存", msg or "凭据校验通过", parent=self)
 
     def _on_log(self):
         if self.desk is not None:

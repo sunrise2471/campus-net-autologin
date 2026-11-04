@@ -62,7 +62,7 @@ class Kernel(Protocol):
 class MockKernel:
     """外壳开发的假内核：状态自动轮换，无需网络。"""
 
-    needs_setup = False  # 与 EmbeddedKernel 接口对齐
+    needs_setup = False  # 与 KeeperFacade/SetupFacade 接口对齐
 
     def __init__(self) -> None:
         import threading

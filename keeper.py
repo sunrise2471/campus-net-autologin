@@ -89,7 +89,7 @@ def clamp(value: float, low: float, high: float, name: str) -> float:
 
 
 def _read_ini() -> configparser.ConfigParser:
-    """集中读取 config.ini（与脚本同目录的固定常量路径，无用户输入参与）。
+    """集中读取 config.ini（%LOCALAPPDATA% 固定常量路径，无用户输入参与）。
 
     utf-8-sig 兼容记事本另存的 BOM；解析失败给出可读指引而非裸栈回溯。
     """
@@ -159,7 +159,11 @@ def load_form_extras() -> dict:
 
 
 def save_config(cfg: dict) -> None:
-    """增量写：只更新 [keeper] 里的键，保留 [form] 等其它节（审查 P1-10）。"""
+    """增量写：只更新 [keeper] 里的键，保留 [form] 等其它节（审查 P1-10）。
+
+    原子写（trouble-maker P2-24）：先写临时文件再 os.replace——崩溃在写中途
+    不会留下半截 config 让下次启动直接 SystemExit。
+    """
     parser = _read_ini()  # 读回现有内容（含 [form]）
     if not parser.has_section("keeper"):
         parser.add_section("keeper")
@@ -167,7 +171,9 @@ def save_config(cfg: dict) -> None:
         parser.set("keeper", k, str(v))
     buf = io.StringIO()
     parser.write(buf)
-    CONFIG_FILE.write_text(buf.getvalue(), encoding="utf-8")
+    tmp = CONFIG_FILE.with_suffix(".tmp")
+    tmp.write_text(buf.getvalue(), encoding="utf-8")
+    os.replace(tmp, CONFIG_FILE)
     logging.getLogger("keeper").info("已写入配置 %s", CONFIG_FILE)
 
 
@@ -241,7 +247,8 @@ def _raw_http(host: str, ip: str, path: str = "/", method: str = "GET",
         raw = b"".join(chunks).decode("utf-8", errors="replace")
         head_part, _, resp_body = raw.partition("\r\n\r\n")
         lines = head_part.split("\r\n")
-        status = int(lines[0].split(" ")[1]) if lines[0].startswith("HTTP") else 0
+        parts = lines[0].split(" ") if lines[0].startswith("HTTP") else []
+        status = int(parts[1]) if len(parts) > 1 else 0  # 畸形状态行不炸（P2-20）
         resp_headers = {}
         for ln in lines[1:]:
             k, sep, v = ln.partition(":")
@@ -330,7 +337,13 @@ def campus_dns_resolve(host: str, dns_ip: str = "10.129.17.10",
         if bind_ip:
             sock.bind((bind_ip, 0))
         sock.sendto(q, (dns_ip, 53))
-        data, _ = sock.recvfrom(512)
+        # 容忍串包：qid 不符时再读一次（trouble-maker P2-19：单包即弃会让
+        # 偶发杂包把整轮判成"门户解析失败"）
+        data = b""
+        for _ in range(2):
+            data, _ = sock.recvfrom(512)
+            if len(data) >= 2 and struct.unpack(">H", data[0:2])[0] == qid:
+                break
         if len(data) < 12:
             return ""
         if struct.unpack(">H", data[0:2])[0] != qid:  # 事务 ID 必须匹配
@@ -482,7 +495,6 @@ class Keeper:
     def __init__(self, cfg: dict) -> None:
         self.cfg = cfg
         self.log = logging.getLogger("keeper")
-        self.session = self._build_session()
         self.form = {**FORM_BASE, "userName": cfg["username"], "pwd": cfg["password"],
                      **load_form_extras()}
         self.interval = clamp(float(cfg["interval"]), 1, 300, "interval")
@@ -508,45 +520,29 @@ class Keeper:
         self.net_lock = threading.Lock()  # _portal_target 缓存跨线程保护（P1-3 已接线）
         self.force_evt = threading.Event()
         self.stop_evt = threading.Event()
-        self.on_state = None  # 兼容：单一回调
         self.state_listeners = []  # 多播（审查 P2-30：面板 on_change 不得顶掉托盘 refresh）
+        self._resolve_bind_ip()
 
     def add_state_listener(self, cb) -> None:
         self.state_listeners.append(cb)
 
-    def _build_session(self) -> requests.Session:
-        s = requests.Session()
-        s.trust_env = False
-        s.verify = str(self.cfg["ssl_verify"]).lower() == "true"
+    def _resolve_bind_ip(self) -> None:
+        """TUN 共存（2026-11-04 定案）：自动发现物理网卡源地址。
+
+        探测/登录全走裸 socket（physical_http）绑定该源绕开 TUN——TUN 接管
+        公网与 DNS 后这是唯一真实路径。（trouble-maker P2-1：原
+        requests.Session/_BoundAdapter 构造后全仓零使用，已删。）
+        """
         bind = str(self.cfg.get("bind_ip", "")).strip()
         if not bind:
-            # TUN 共存（2026-11-04 定案）：自动发现物理网卡并源绑定，
-            # 探测/登录走物理栈——TUN 接管公网与 DNS 后这是唯一真实路径
             bind = discover_physical_ip(str(self.cfg.get("campus_dns", "")))
             if bind:
                 self.log.info("物理栈探测源（自动发现）: %s", bind)
+        self.bind_ip = bind
         if bind:
-            self.bind_ip = bind
-
-            class _BoundAdapter(requests.adapters.HTTPAdapter):
-                """源绑定适配器：poolmanager 层传 source_address（socket 级绑定）。"""
-
-                def __init__(self, bind_ip, **kw):
-                    self._bind = (bind_ip, 0)
-                    super().__init__(**kw)
-
-                def init_poolmanager(self, *a, **kw):
-                    kw["source_address"] = self._bind
-                    super().init_poolmanager(*a, **kw)
-
-            adapter = _BoundAdapter(bind)
-            s.mount("http://", adapter)
-            s.mount("https://", adapter)
             self.log.info("已绑定网卡 IP %s", bind)
         else:
-            self.bind_ip = ""
             self.log.warning("未发现可绑定物理网卡，退回系统路由（TUN 下探测可能失真）")
-        return s
 
     def _headers(self) -> dict:
         return {"User-Agent": self.cfg["user_agent"],
@@ -593,7 +589,10 @@ class Keeper:
           404 本身就是"真实到达公网"的证明）
         只把 3xx 劫持与不可达(0) 视为掉线：劫持页 200 误判风险由"非 3xx 即在线"语义天然排除。
         """
-        for ip in [x.strip() for x in str(self.cfg["probe_ips"]).split(",") if x.strip()]:
+        for ip in ([x.strip() for x in str(self.cfg["probe_ips"]).split(",") if x.strip()]
+                   or [x.strip() for x in DEFAULTS["probe_ips"].split(",")]):
+            # 空锚点守卫（trouble-maker P2-18）：probe_ips 被清空会永远判离线
+            # → 每 tick 登录直到熔断；回落默认锚点
             status, body = physical_http(ip, ip, "/generate_204",
                                          headers={"Host": "connect.rom.miui.com"},
                                          bind_ip=self.bind_ip,
@@ -826,7 +825,7 @@ class Keeper:
             self.state = state
             self.state_detail = detail
             self.log.info("状态: %s", self.describe_state())
-            for cb in ([self.on_state] if self.on_state else []) + list(self.state_listeners):
+            for cb in list(self.state_listeners):
                 try:
                     cb()
                 except Exception:  # noqa: BLE001 回调异常不中断守护
@@ -975,7 +974,7 @@ def _make_icon(rgb):
 
 
 class Tray:
-    """系统托盘：状态颜色 + 六项菜单。pystray/Pillow 缺失时自动降级纯后台。
+    """系统托盘：状态颜色 + 菜单（注入面板回调时七项）。pystray/Pillow 缺失时自动降级纯后台。
 
     查流量/查看日志为注入回调（on_flux/on_log）：动作的展示统一由 shell.Desk
     完成（与面板同一实现）。2026-11-04 实测：托盘直接弹 pystray 气泡在
@@ -1035,7 +1034,7 @@ class Tray:
         webbrowser.open(self.keeper.cfg["server"])
 
     def on_autostart(self, icon, item) -> None:
-        """开机自启开关：schtasks 优先，权限被拒时自动落启动文件夹（实测路径）。"""
+        """开机自启开关：注册表 HKCU Run 键（autostart.py；组策略禁 schtasks 的实测路径）。"""
         try:
             import autostart
         except ImportError:

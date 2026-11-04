@@ -31,7 +31,14 @@ def build_command() -> list[str]:
         "--hidden-import", "shell.kernel_api",
         "--hidden-import", "shell.credentials",
         "--hidden-import", "shell.keeper_paths",
+        "--hidden-import", "shell.desk",
+        "--hidden-import", "shell.windows",
+        "--hidden-import", "shell.theme",
         "--hidden-import", "autostart",
+        # 托盘与凭据后端按名字动态加载，PyInstaller 追不到（P2-26：
+        # 漏了会 frozen 下静默降级成"无托盘/无 keyring"）
+        "--hidden-import", "pystray._win32",
+        "--hidden-import", "keyring.backends.Windows",
         str(ROOT / "app_main.py"),
     ]
 

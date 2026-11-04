@@ -6,9 +6,7 @@
 """
 from __future__ import annotations
 
-import configparser
-
-from .keeper_paths import read_ini, CONFIG_FILE, write_ini
+from .keeper_paths import read_ini, write_ini
 
 SERVICE = "campus-net-autologin"
 PLACEHOLDER = "<keyring>"
@@ -52,25 +50,6 @@ def save_password(username: str, password: str) -> None:
     _keyring().set_password(SERVICE, username, password)
 
 
-def migrate_ini_placeholder(cfg: dict) -> dict:
-    """keeper 启动装配用：cfg['password'] 为明文时迁移并返回占位后的 cfg。"""
-    pwd = cfg.get("password", "")
-    if pwd and pwd != PLACEHOLDER:
-        try:
-            save_password(cfg["username"], pwd)
-            cfg["password"] = PLACEHOLDER
-            parser = configparser.ConfigParser(interpolation=None)
-            parser["keeper"] = {k: str(v) for k, v in cfg.items()}
-            write_ini(parser)
-        except Exception:  # noqa: BLE001 凭据管理器失败则维持明文
-            pass
-    elif pwd == PLACEHOLDER:
-        real = load_password(cfg["username"])
-        if real:
-            cfg["password"] = real
-    return cfg
-
-
 if __name__ == "__main__":
     import sys
     if len(sys.argv) == 4 and sys.argv[1] == "set":
@@ -83,4 +62,3 @@ if __name__ == "__main__":
         print("已删除")
     else:
         print("用法: python credentials.py set|get|del <username> [password]")
-    _ = CONFIG_FILE
