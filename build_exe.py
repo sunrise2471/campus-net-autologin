@@ -26,6 +26,9 @@ def build_command() -> list[str]:
         "--noconfirm", "--clean",
         "--onedir", "--noconsole",
         "--name", APP_NAME,
+        # 源码零引用但 Pillow 的可选依赖被采集（实测 dist 里躺着 27MB
+        # numpy）——排除出去，包体积近乎减半
+        "--exclude-module", "numpy",
         "--paths", str(ROOT),
         "--hidden-import", "shell.app",
         "--hidden-import", "shell.kernel_api",

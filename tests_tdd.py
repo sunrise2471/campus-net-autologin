@@ -4,6 +4,8 @@
 python -I tests_tdd.py   → 全绿 = 产品行为契约成立
 涉及真实门户/真实注册表的用例默认 SKIP（开源后任何人跑测试零副作用）；
 本机验收时设环境变量 CNA_LIVE_TESTS=1 开启真实网络项。
+环境前提：循环10-15 含 tkinter 交互会话（建真实窗口，alpha=0 不闪现）；
+无桌面会话（CI/RDP 断开）下这些用例不适用，属环境限制而非产品缺陷。
 """
 import importlib
 import subprocess
@@ -259,6 +261,8 @@ def t6_build_command_anti_false_positive():
     assert "--noconsole" in joined or "--windowed" in joined, "须窗口化（无黑框）"
     assert "app_main.py" in joined, "入口须为 app_main"
     assert "--name" in cmd, "须显式命名"
+    assert "--exclude-module" in joined and "numpy" in joined, \
+        "numpy 是 Pillow 可选依赖会被误采集（实测 27MB），必须排除"
 
 
 def t6_build_command_no_shell_injection():
