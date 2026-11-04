@@ -38,8 +38,20 @@ urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
 # ---------------- 常量与配置 ----------------
 
-BASE_DIR = (Path(sys.executable).resolve().parent
-            if getattr(sys, "frozen", False) else Path(__file__).resolve().parent)
+def _data_dir() -> Path:
+    """配置/日志/锁统一目录：%LOCALAPPDATA%\\campus-net-autologin。
+
+    与运行形态解耦（源码/exe 共用同一份），根治 2026-11-04 审查 P1-7：
+    两形态各用各的目录 → 两把锁两份配置 → 双实例同账号互踢。
+    """
+    base = os.environ.get("LOCALAPPDATA") or os.environ.get("APPDATA")
+    root = Path(base) if base else Path.home() / ".local" / "share"
+    d = root / "campus-net-autologin"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+BASE_DIR = _data_dir()
 CONFIG_FILE: Path = BASE_DIR / "config.ini"
 LOG_FILE: Path = BASE_DIR / "keeper.log"
 
@@ -107,7 +119,26 @@ def setup_logging() -> None:
         log.addHandler(con)
 
 
+def _migrate_legacy_config() -> None:
+    """把旧位置（脚本/exe 同级）的 config.ini 迁到新数据目录，防升级后误判首跑。"""
+    if CONFIG_FILE.exists():
+        return
+    # 仅当 CONFIG_FILE 指向真实数据目录时才迁移（测试隔离：临时目录不触发）
+    if CONFIG_FILE.parent != _data_dir():
+        return
+    legacy_dir = (Path(sys.executable).resolve().parent if getattr(sys, "frozen", False)
+                  else Path(__file__).resolve().parent)
+    legacy = legacy_dir / "config.ini"
+    if legacy.is_file() and legacy != CONFIG_FILE:
+        try:
+            CONFIG_FILE.write_bytes(legacy.read_bytes())
+            logging.getLogger("keeper").info("已从 %s 迁移配置到 %s", legacy, CONFIG_FILE)
+        except OSError:
+            pass
+
+
 def load_config() -> dict:
+    _migrate_legacy_config()
     cfg = dict(DEFAULTS)
     parser = _read_ini()
     if parser.has_section("keeper"):
@@ -122,9 +153,12 @@ def load_form_extras() -> dict:
 
 
 def save_config(cfg: dict) -> None:
-    # interpolation=None：密码含 % 时不触发插值解析
-    parser = configparser.ConfigParser(interpolation=None)
-    parser["keeper"] = {k: str(v) for k, v in cfg.items()}
+    """增量写：只更新 [keeper] 里的键，保留 [form] 等其它节（审查 P1-10）。"""
+    parser = _read_ini()  # 读回现有内容（含 [form]）
+    if not parser.has_section("keeper"):
+        parser.add_section("keeper")
+    for k, v in cfg.items():
+        parser.set("keeper", k, str(v))
     buf = io.StringIO()
     parser.write(buf)
     CONFIG_FILE.write_text(buf.getvalue(), encoding="utf-8")
@@ -156,26 +190,30 @@ def ensure_config(cfg: dict) -> dict | None:
 def physical_http(host: str, ip: str, path: str = "/", method: str = "GET",
                   body: str = "", headers: dict | None = None,
                   bind_ip: str = "", timeout: float = 4.0,
-                  use_tls: bool = False) -> tuple[int, str]:
+                  use_tls: bool = False, verify: bool = False) -> tuple[int, str]:
     """绕开 TUN 的 HTTP：绑定物理网卡源 + 钉死 IP（Host 头保持域名）。
 
     2026-11-04 实测：TUN 接管系统 DNS（fake-ip），绑定源后域名解析也失败，
     故必须由调用方先用校园网 DNS（内网可达，不被 TUN 劫持）解析出真实 IP。
-    返回 (状态码, 响应体前 2KB)。
+    verify=True 时启用证书校验（校园门户多为自签，默认 False；审查 P2-22
+    曾指出 ssl_verify 是死开关，现真正接入）。返回 (状态码, 响应体前 2KB)。
     """
     port = 443 if use_tls else 80
+    raw_sock = None
     try:
-        s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        s.settimeout(timeout)
+        raw_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        raw_sock.settimeout(timeout)
         if bind_ip:
-            s.bind((bind_ip, 0))
-        s.connect((ip, port))
+            raw_sock.bind((bind_ip, 0))
+        raw_sock.connect((ip, port))
+        s = raw_sock
         if use_tls:
             import ssl
             ctx = ssl.create_default_context()
-            ctx.check_hostname = False
-            ctx.verify_mode = ssl.CERT_NONE  # 校园门户自签证书
-            s = ctx.wrap_socket(s, server_hostname=host)
+            if not verify:
+                ctx.check_hostname = False
+                ctx.verify_mode = ssl.CERT_NONE  # 校园门户自签证书
+            s = ctx.wrap_socket(raw_sock, server_hostname=host)
         head = dict(headers or {})
         head.setdefault("Host", host)
         head.setdefault("Connection", "close")
@@ -190,50 +228,83 @@ def physical_http(host: str, ip: str, path: str = "/", method: str = "GET",
             if not part:
                 break
             chunks.append(part)
-        s.close()
         raw = b"".join(chunks).decode("utf-8", errors="replace")
         status = int(raw.split(" ")[1]) if raw.startswith("HTTP") else 0
         body_start = raw.find("\r\n\r\n") + 4
         return status, raw[body_start:body_start + 2048]
     except (OSError, ValueError) as exc:
         return 0, f"{exc.__class__.__name__}"
+    finally:
+        # 审查 P2-24：异常路径也须关 socket（长夜断网数千次失败探测不能靠 GC）
+        if raw_sock is not None:
+            try:
+                raw_sock.close()
+            except OSError:
+                pass
 
 
 def campus_dns_resolve(host: str, dns_ip: str = "10.129.17.10",
                        bind_ip: str = "", timeout: float = 3.0) -> str:
-    """用校园网 DNS 解析（UDP 53 直连，内网段不被 TUN 劫持）。"""
+    """用校园网 DNS 解析（UDP 53 直连，内网段不被 TUN 劫持）。
+
+    审查 P2-25：回验事务 ID + 全程边界检查，畸形/串包应答一律拒绝。
+    """
+    import random
     import struct
+    qid = random.getrandbits(16)
+    sock = None
     try:
-        q = struct.pack(">HHHHHH", 0x1234, 0x0100, 1, 0, 0, 0)
+        q = struct.pack(">HHHHHH", qid, 0x0100, 1, 0, 0, 0)
         for label in host.split("."):
-            q += bytes([len(label)]) + label.encode()
-        q += b"\x00" + struct.pack(">HH", 1, 1)  # A record, IN
-        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        s.settimeout(timeout)
+            enc = label.encode()
+            if len(enc) > 63:
+                return ""
+            q += bytes([len(enc)]) + enc
+        q += b"\x00" + struct.pack(">HH", 1, 1)
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sock.settimeout(timeout)
         if bind_ip:
-            s.bind((bind_ip, 0))
-        s.sendto(q, (dns_ip, 53))
-        data, _ = s.recvfrom(512)
-        s.close()
+            sock.bind((bind_ip, 0))
+        sock.sendto(q, (dns_ip, 53))
+        data, _ = sock.recvfrom(512)
+        if len(data) < 12:
+            return ""
+        if struct.unpack(">H", data[0:2])[0] != qid:  # 事务 ID 必须匹配
+            return ""
         ancount = struct.unpack(">H", data[6:8])[0]
         i = 12
-        while data[i] != 0:
+        # 跳过 question：长度前缀标签序列 + null + qtype + qclass
+        while i < len(data) and data[i] != 0:
+            if data[i] & 0xC0:  # 压缩指针出现在 question 区属异常
+                return ""
             i += data[i] + 1
-        i += 5  # null + qtype + qclass
+        i += 5
         for _ in range(ancount):
+            if i + 10 > len(data):
+                return ""
             if data[i] & 0xC0 == 0xC0:
                 i += 2
             else:
-                while data[i] != 0:
+                while i < len(data) and data[i] != 0:
                     i += data[i] + 1
                 i += 1
+            if i + 10 > len(data):
+                return ""
             rtype, _, _, rdlen = struct.unpack(">HHIH", data[i:i + 10])
             i += 10
+            if i + rdlen > len(data):  # rd 越界
+                return ""
             if rtype == 1 and rdlen == 4:
                 return ".".join(str(b) for b in data[i:i + 4])
             i += rdlen
-    except OSError:
+    except (OSError, struct.error, IndexError):
         return ""
+    finally:
+        if sock is not None:
+            try:
+                sock.close()
+            except OSError:
+                pass
     return ""
 
 
@@ -296,6 +367,7 @@ class Keeper:
         self.suspect = 0         # 连续"登录成功但探测仍失败"计数（登录风暴熔断）
         self.transient_streak = 0  # 连续瞬态拒绝计数（升级防风暴）
         self._portal_ip = ""     # 门户真实 IP 缓存（校园 DNS 解析，TUN 下必需）
+        self._portal_host = ""   # 缓存对应的 host（改 server 即失效）
         self._portal_ip_at = 0.0
         self.extra_wait = 0.0
         self.state = "starting"
@@ -303,7 +375,11 @@ class Keeper:
         self.net_lock = threading.Lock()  # session 跨线程保护（tick vs 托盘查流量）
         self.force_evt = threading.Event()
         self.stop_evt = threading.Event()
-        self.on_state = None  # 托盘注册的状态回调
+        self.on_state = None  # 兼容：单一回调
+        self.state_listeners = []  # 多播（审查 P2-30：面板 on_change 不得顶掉托盘 refresh）
+
+    def add_state_listener(self, cb) -> None:
+        self.state_listeners.append(cb)
 
     def _build_session(self) -> requests.Session:
         s = requests.Session()
@@ -343,18 +419,30 @@ class Keeper:
         return {"User-Agent": self.cfg["user_agent"],
                 "Referer": self.cfg["server"] + self.cfg["login_page"]}
 
+    def _tls_verify(self) -> bool:
+        return str(self.cfg.get("ssl_verify", "false")).lower() == "true"
+
+    def _use_tls(self) -> bool:
+        """按 server scheme 决定端口/TLS（审查 P2-28：http-only 门户不能强打 443）。"""
+        return not self.cfg["server"].startswith("http://")
+
     def _portal_target(self) -> tuple[str, str]:
-        """门户 (host, ip)：校园 DNS 解析并缓存 10 分钟；失败退回 1.1.1.2 直连。"""
+        """门户 (host, ip)：校园 DNS 解析并缓存（按 host 失效）。
+
+        解析失败返回 ip=""（多半不在校园网）——调用方据此跳过，绝不把凭据
+        发往任何猜测地址（2026-11-04 审查 P1-13：旧版 DNS 失败硬编码 1.1.1.2
+        兜底，会把学号密码送往公网 Cloudflare）。
+        """
         host = self.cfg["server"].split("//")[-1].strip("/")
         now = time.monotonic()
-        if self._portal_ip and now - self._portal_ip_at < 600:
+        if self._portal_ip and self._portal_host == host and now - self._portal_ip_at < 600:
             return host, self._portal_ip
-        ip = campus_dns_resolve(host, self.cfg["campus_dns"], self.bind_ip) \
-            if not host.replace(".", "").isdigit() else host
-        if not ip:
-            ip = "1.1.1.2"  # 华为 AC 默认门户地址（数学系官网记载）
-            self.log.debug("校园 DNS 解析失败，退回 1.1.1.2")
+        if host.replace(".", "").isdigit():
+            ip = host
+        else:
+            ip = campus_dns_resolve(host, self.cfg["campus_dns"], self.bind_ip)
         self._portal_ip = ip
+        self._portal_host = host
         self._portal_ip_at = now
         return host, ip
 
@@ -403,14 +491,18 @@ class Keeper:
     def portal_alive(self) -> bool:
         """第二层：认证服务器是否存活（物理栈，登录页可达即算）。"""
         host, ip = self._portal_target()
+        if not ip:
+            return False  # 不在校园网/解析失败：视为门户不可达，不发任何凭据
         status, _ = physical_http(host, ip, self.cfg["login_page"],
-                                  bind_ip=self.bind_ip, use_tls=True,
-                                  timeout=self.probe_timeout)
+                                  bind_ip=self.bind_ip, use_tls=self._use_tls(),
+                                  verify=self._tls_verify(), timeout=self.probe_timeout)
         return 0 < status < 500
 
     def do_login(self) -> tuple[bool, str]:
         """第三层：POST 登录并校验响应（物理栈钉 IP），返回 (成功, 失败原因)。"""
         host, ip = self._portal_target()
+        if not ip:
+            return False, "门户解析失败（疑似不在校园网），已跳过以防凭据外泄"
         import urllib.parse
         form = urllib.parse.urlencode({k: v for k, v in self.form.items()})
         status, text = physical_http(
@@ -418,10 +510,39 @@ class Keeper:
             body=form,
             headers={"Content-Type": "application/x-www-form-urlencoded",
                      **self._headers()},
-            bind_ip=self.bind_ip, use_tls=True, timeout=self.probe_timeout)
+            bind_ip=self.bind_ip, use_tls=self._use_tls(), verify=self._tls_verify(),
+            timeout=self.probe_timeout)
         if status == 0:
             return False, f"请求异常: {text}"
         return self.parse_login(text)
+
+    @staticmethod
+    def probe_login(server: str, username: str, password: str,
+                    campus_dns: str = "", ssl_verify: bool = False) -> tuple[bool, str]:
+        """一次性凭据探针（审查 P0-3/P1-16）：不建 Session、不碰运行中 keeper。
+
+        面板"测试凭据"用它，避免污染正在守护的 keeper 的 cfg/form 与并发登录。
+        """
+        if not campus_dns:
+            campus_dns = DEFAULTS["campus_dns"]
+        bind_ip = discover_physical_ip()
+        host = server.split("//")[-1].strip("/")
+        ip = host if host.replace(".", "").isdigit() else campus_dns_resolve(host, campus_dns, bind_ip)
+        if not ip:
+            return False, "门户解析失败（疑似不在校园网），已跳过"
+        import urllib.parse
+        form = urllib.parse.urlencode({"opr": "pwdLogin", "rememberPwd": "1",
+                                       "userName": username, "pwd": password})
+        headers = {"Content-Type": "application/x-www-form-urlencoded",
+                   "User-Agent": DEFAULTS["user_agent"],
+                   "Referer": server + DEFAULTS["login_page"]}
+        status, text = physical_http(host, ip, "/ac_portal/login.php", method="POST",
+                                     body=form, headers=headers, bind_ip=bind_ip,
+                                     use_tls=not server.startswith("http://"),
+                                     verify=bool(ssl_verify), timeout=6.0)
+        if status == 0:
+            return False, f"请求异常: {text}"
+        return Keeper.parse_login(text)
 
     @staticmethod
     def parse_login(text: str) -> tuple[bool, str]:
@@ -489,11 +610,13 @@ class Keeper:
         无需 cookie——TUN 下绑定源 session 的 DNS 会失败，故走裸 socket）。
         """
         host, ip = self._portal_target()
+        if not ip:
+            return {"错误": "门户解析失败（疑似不在校园网）"}
         status, text = physical_http(
             host, ip, "/ac_portal/userflux", method="POST",
             headers={"Content-Type": "application/x-www-form-urlencoded",
                      **self._headers()},
-            bind_ip=self.bind_ip, use_tls=True,
+            bind_ip=self.bind_ip, use_tls=self._use_tls(), verify=self._tls_verify(),
             timeout=max(8.0, self.probe_timeout * 2))
         if status == 0:
             return {"错误": f"请求异常: {text}"}
@@ -547,10 +670,10 @@ class Keeper:
             self.state = state
             self.state_detail = detail
             self.log.info("状态: %s", self.describe_state())
-            if self.on_state:
+            for cb in ([self.on_state] if self.on_state else []) + list(self.state_listeners):
                 try:
-                    self.on_state()
-                except Exception:  # noqa: BLE001 托盘回调异常不中断守护
+                    cb()
+                except Exception:  # noqa: BLE001 回调异常不中断守护
                     pass
 
     def describe_state(self) -> str:
@@ -560,12 +683,24 @@ class Keeper:
             return f"登录被拒：{self.state_detail}（退避中）"
         if self.state == "portal_down":
             return f"认证服务器不可达，{int(self.portal_down_wait)}秒后重试"
+        if self.state == "starting":
+            return "启动中，正在首次检测"
+        return self.state  # 未知状态兜底，避免拼出 None
+
+    def request_reconnect(self) -> None:
+        """用户主动"立即检测重连"：清退避与熔断计数后立即探测（审查 P1-14）。"""
+        self.reject_until = 0.0
+        self.suspect = 0
+        self.transient_streak = 0
+        self.extra_wait = 0.0
+        self.force_evt.set()
 
     def tick(self) -> None:
         """一次探测周期：三层判定 + L2 策略层观察 + 按需登录 + 登录风暴熔断。"""
         if self.probe_online():
             # L1 通 ≠ 完全在线：出口 DPI 可能拦大众站（2026-11-04 实测）。
             # 受限是"观察态"：状态仍 online（认证没掉），仅日志留痕，绝不自动干预。
+            self.set_state("online")  # 网络自愈时也须点亮（审查 P0-4：原缺此句致卡红）
             self.probe_l2_restricted()
             self.reject_until = 0.0
             self.suspect = 0
@@ -602,6 +737,11 @@ class Keeper:
     # 瞬态错误标记：掉线/时段切换竞态（2026-11-04 02:11 实测 NOAUTH）等，重试即可成功
     TRANSIENT_MARKS = ("noauth", "not taken", "请求异常", "空响应", "timeout", "timed out")
 
+    @staticmethod
+    def _redact(text: str) -> str:
+        """抹掉响应里的 userName 值（审查 P2-26：日志/截图会泄露学号）。"""
+        return re.sub(r"(userName['\"]?\s*[:=]\s*['\"]?)[^,'\"}\s]+", r"\1***", text or "")
+
     def handle_rejection(self, msg: str) -> None:
         """拒绝分类退避：瞬态错误短退避快速重试（防明早时段切换卡 10 分钟），
         硬错误（密码/额度/锁定）长退避；瞬态连续 5 次升级为长退避防风暴。"""
@@ -613,9 +753,10 @@ class Keeper:
             self.transient_streak = 0
             wait = self.reject_backoff
         self.reject_until = time.monotonic() + wait
+        safe = self._redact(msg)
         self.log.warning("登录被拒（%s退避 %s 秒）：%s",
-                         "瞬态" if transient else "硬性", int(wait), msg)
-        self.set_state("rejected", msg)
+                         "瞬态" if transient else "硬性", int(wait), safe)
+        self.set_state("rejected", safe)
 
     def run(self) -> None:
         """常驻主循环：先探测再等待（启动即测，不留假在线窗口）。"""
@@ -677,7 +818,7 @@ class Tray:
         import pystray
 
         self.keeper = keeper
-        keeper.on_state = self.refresh
+        keeper.add_state_listener(self.refresh)
         self.icons = {k: _make_icon(v) for k, v in TRAY_COLORS.items()}
         items = [pystray.MenuItem("立即检测重连", self.on_force, default=True)]
         if on_open_panel is not None:

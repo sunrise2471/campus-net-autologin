@@ -8,11 +8,21 @@ from __future__ import annotations
 
 import configparser
 import io
+import os
 import sys
 from pathlib import Path
 
-BASE_DIR = (Path(sys.executable).resolve().parent
-            if getattr(sys, "frozen", False) else Path(__file__).resolve().parent.parent)
+
+def _data_dir() -> Path:
+    """与 keeper.py 一致的数据目录（%LOCALAPPDATA%\\campus-net-autologin）。"""
+    base = os.environ.get("LOCALAPPDATA") or os.environ.get("APPDATA")
+    root = Path(base) if base else Path.home() / ".local" / "share"
+    d = root / "campus-net-autologin"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+BASE_DIR = _data_dir()
 CONFIG_FILE: Path = BASE_DIR / "config.ini"
 LOG_FILE: Path = BASE_DIR / "keeper.log"
 

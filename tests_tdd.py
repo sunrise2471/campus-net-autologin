@@ -56,15 +56,18 @@ def t2_autostart_module():
 
 
 def t2_autostart_roundtrip():
-    """注册→is_enabled 为真→注销→为假（真实 schtasks，任务名专用于本项目）。"""
+    """注册→命令指向 app_main→is_enabled 真→注销→假（验证命令正确性非仅存在）。"""
     import autostart
     autostart.unregister()  # 先清场
     try:
-        autostart.register()
-        assert autostart.is_enabled(), "注册后应查询到任务"
+        assert autostart.register(), "注册应成功"
+        assert autostart.is_enabled(), "注册后应查询到"
+        cmd = autostart.current_command()
+        assert "app_main.py" in cmd or getattr(autostart.sys, "frozen", False), f"命令须指向入口，实际: {cmd}"
+        assert '"' in cmd, f"路径须加引号防空格，实际: {cmd}"
     finally:
         autostart.unregister()
-    assert not autostart.is_enabled(), "注销后不应再查询到任务"
+    assert not autostart.is_enabled(), "注销后不应再查询到"
 
 
 check("autostart 三操作接口", t2_autostart_module)
@@ -272,11 +275,51 @@ def t8_facade_satisfies_kernel_protocol():
         assert hasattr(f, meth) and callable(getattr(f, meth)), f"缺 {meth}"
     assert f.needs_setup is False
     snap = f.snapshot()
-    assert snap["state"] in ("online", "offline", "portal_down", "rejected")
+    assert snap["state"] in ("online", "offline", "portal_down", "rejected", "starting")
     assert "interval" in snap and "reject_remaining" in snap
 
 
 check("KeeperFacade 满足 Kernel 协议", t8_facade_satisfies_kernel_protocol)
+
+print("== 循环9：向导保存→凭据就绪→可启动 ==")
+
+
+def t9_setup_facade_enables_startup():
+    """SetupFacade 保存后，_effective_config 应判 ready（向导→守护启动链，审查 P0-2）。"""
+    import app_main
+    tmp = Path(tempfile.mkdtemp()) / "config.ini"
+    old_cfg = _km.CONFIG_FILE
+    _km.CONFIG_FILE = tmp
+    test_user = "__t9_probe__"
+    try:
+        # 保存前：无配置 → 未就绪
+        _, ready_before = app_main._effective_config()
+        assert ready_before is False, "空配置应判未就绪"
+        # SetupFacade 写配置（密码进 keyring，ini 存占位）
+        app_main.SetupFacade().save_credentials(test_user, "pw", "https://a.stu.edu.cn")
+        # 保存后：keyring 有密码 → 就绪
+        _, ready_after = app_main._effective_config()
+        assert ready_after is True, "向导保存后应判就绪（可启动守护）"
+    finally:
+        _km.CONFIG_FILE = old_cfg
+        try:
+            import keyring
+            keyring.delete_password("campus-net-autologin", test_user)
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def t9_probe_login_no_mutation():
+    """probe_login 是一次性探针：不产生运行中 keeper，也不留 session（审查 P0-3/P1-16）。"""
+    import keeper as _k
+    # 用假凭据走真实服务器（预期被拒），验证返回契约且不抛
+    ok, msg = _k.Keeper.probe_login("https://a.stu.edu.cn", "__nope__", "__nope__")
+    assert isinstance(ok, bool) and isinstance(msg, str)
+    assert ok is False, "假凭据不应成功"
+
+
+check("向导保存→就绪→可启动", t9_setup_facade_enables_startup)
+check("probe_login 一次性探针契约", t9_probe_login_no_mutation)
 
 print(f"\n结果: PASS={len(PASS)} FAIL={len(FAIL)}")
 sys.exit(1 if FAIL else 0)

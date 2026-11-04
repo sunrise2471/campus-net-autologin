@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import configparser
 
-from keeper_paths import read_ini, CONFIG_FILE, write_ini
+from .keeper_paths import read_ini, CONFIG_FILE, write_ini
 
 SERVICE = "campus-net-autologin"
 PLACEHOLDER = "<keyring>"

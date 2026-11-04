@@ -13,17 +13,15 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
-sys.path.insert(0, str(ROOT))
-sys.path.insert(0, str(ROOT / "shell"))
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
 
-from keeper import Keeper, load_config, ensure_config, setup_logging  # noqa: E402
+from keeper import (Keeper, load_config, ensure_config, setup_logging,  # noqa: E402
+                    acquire_single_instance, save_config)
 
 
 class KeeperFacade:
-    """把运行中的 Keeper 适配为 shell.Kernel 协议（面板只认这个接口）。
-
-    面板编辑凭据时热更新 keeper 内存态，无需重启进程。
-    """
+    """把运行中的 Keeper 适配为 shell.Kernel 协议（面板只认这个接口）。"""
 
     def __init__(self, keeper: Keeper) -> None:
         self.k = keeper
@@ -32,52 +30,38 @@ class KeeperFacade:
     def snapshot(self) -> dict:
         k = self.k
         remain = max(0, int(k.reject_until - time.monotonic()))
-        state = k.state if k.state in ("online", "portal_down", "rejected") else "offline"
+        state = k.state if k.state in ("online", "portal_down", "rejected") else (
+            "starting" if k.state == "starting" else "offline")
         return {"state": state, "detail": k.state_detail,
                 "interval": k.interval, "reject_remaining": remain}
 
     def force_reconnect(self) -> None:
-        self.k.force_evt.set()
+        self.k.request_reconnect()
 
     def fetch_flux(self) -> dict:
         return self.k.fetch_flux()
 
     def on_change(self, callback) -> None:
-        self.k.on_state = callback
+        self.k.add_state_listener(callback)
 
     def test_credentials(self, username: str, password: str, server: str) -> tuple[bool, str]:
-        k = self.k
-        old = dict(k.cfg)
-        try:
-            k.cfg["username"] = username
-            k.cfg["password"] = password
-            k.cfg["server"] = server
-            k.form = {**k.form, "userName": username, "pwd": password}
-            return k.do_login()
-        finally:
-            k.cfg.update(old)
+        # 一次性探针，绝不改运行中 keeper 的 cfg/form（审查 P0-3）
+        return Keeper.probe_login(server, username, password,
+                                  self.k.cfg.get("campus_dns", ""),
+                                  str(self.k.cfg.get("ssl_verify", "false")).lower() == "true")
 
     def save_credentials(self, username: str, password: str, server: str) -> None:
-        from credentials import save_password
-        import configparser
-        import io
-        import keeper as _keeper
+        from shell.credentials import save_password
         save_password(username, password)
         k = self.k
         k.cfg.update({"username": username, "server": server, "password": "<keyring>"})
         k.form = {**k.form, "userName": username, "pwd": password}
-        parser = configparser.ConfigParser(interpolation=None)
-        parser["keeper"] = {kk: str(vv) for kk, vv in k.cfg.items()}
-        buf = io.StringIO()
-        parser.write(buf)
-        _keeper.CONFIG_FILE.write_text(buf.getvalue(), encoding="utf-8")
+        save_config(k.cfg)  # 增量写，保留 [form]（审查 P1-10）
+        k.request_reconnect()  # 改完立即用新凭据重连（审查 P1-14）
 
 
 class SetupFacade:
-    """无配置时的向导内核替身：test/save 不依赖运行中的 keeper。
-
-    frozen exe 双击首跑（无控制台）走 GUI 向导，而非 console input() 崩溃。
-    """
+    """无配置时的向导内核替身：test/save 不依赖运行中的 keeper。"""
 
     needs_setup = True
 
@@ -95,45 +79,42 @@ class SetupFacade:
         pass
 
     def test_credentials(self, username: str, password: str, server: str) -> tuple[bool, str]:
-        import keeper as _keeper
-        cfg = dict(_keeper.DEFAULTS)
-        cfg.update({"username": username, "password": password, "server": server})
-        try:
-            return _keeper.Keeper(cfg).do_login()
-        except Exception as exc:  # noqa: BLE001
-            return False, f"测试异常: {exc}"
+        return Keeper.probe_login(server, username, password)
 
     def save_credentials(self, username: str, password: str, server: str) -> None:
-        import configparser
-        import io
-        import keeper as _keeper
-        from credentials import save_password
+        from shell.credentials import save_password
         save_password(username, password)
-        cfg = dict(_keeper.DEFAULTS)
+        cfg = load_config()  # 增量：基于现有配置改，不重建（审查 P1-11）
         cfg.update({"username": username, "server": server, "password": "<keyring>"})
-        parser = configparser.ConfigParser(interpolation=None)
-        parser["keeper"] = {k: str(v) for k, v in cfg.items()}
-        buf = io.StringIO()
-        parser.write(buf)
-        _keeper.CONFIG_FILE.write_text(buf.getvalue(), encoding="utf-8")
+        save_config(cfg)
 
 
 def assemble(cfg):
     """装配单进程应用：返回 (keeper, tray, facade)。keeper 未启动，由 main 决定。"""
     keeper = Keeper(cfg)
     facade = KeeperFacade(keeper)
+    panel_ref = {"win": None}
 
-    # 面板工厂：点托盘"打开面板"才建 tkinter 窗口（tk 须在自己线程跑 mainloop）
     def panel_factory():
+        # 单例面板：已开则置顶，不重复开窗（审查 P2-23）
+        if panel_ref["win"] is not None:
+            try:
+                panel_ref["win"].lift(); panel_ref["win"].focus_force(); return
+            except Exception:  # noqa: BLE001
+                panel_ref["win"] = None
+
         def _run():
             try:
                 from shell.app import Shell
-                Shell(facade).mainloop()
+                win = Shell(facade)
+                panel_ref["win"] = win
+                win.mainloop()
             except Exception as exc:  # noqa: BLE001
                 logging.getLogger("keeper").warning("面板异常退出: %s", exc)
+            finally:
+                panel_ref["win"] = None
         threading.Thread(target=_run, daemon=True).start()
 
-    # 托盘（keeper.py 的 Tray：状态色 + 七项菜单，含"打开面板"）
     tray = None
     try:
         from keeper import Tray
@@ -144,41 +125,68 @@ def assemble(cfg):
     return keeper, tray, facade
 
 
+def _effective_config():
+    """解析配置并还原 keyring 密码；明文遗留则迁移；凭据缺失返回 (cfg, False)。"""
+    from shell.credentials import load_password, save_password
+    cfg = load_config()
+    user = cfg.get("username", "")
+    pwd = cfg.get("password", "")
+    if pwd == "<keyring>":
+        cfg["password"] = load_password(user)  # 凭据丢失则空 → 触发向导（审查 P1-9）
+    elif pwd and user:
+        # 明文遗留（旧版/控制台首跑）→ 迁移进 keyring，ini 改占位
+        try:
+            save_password(user, pwd)
+            cfg["password"] = "<keyring>"
+            save_config(cfg)
+        except Exception:  # noqa: BLE001 keyring 不可用则保留明文，仍可用
+            pass
+    return cfg, bool(user and cfg.get("password"))
+
+
 def main() -> None:
     setup_logging()
     log = logging.getLogger("keeper")
-    from keeper import acquire_single_instance, load_config, ensure_config
     if not acquire_single_instance():
         log.error("已有实例在运行（keeper.lock 被占用），退出")
         return
-    cfg = load_config()
-    if not (cfg.get("username") and cfg.get("password")):
-        # 首跑：有控制台用 console 向导；frozen/无控制台用 GUI 向导
+    # 首跑循环：向导（console 或 GUI）保存后回到这里，凭据齐了就启动守护
+    for _ in range(3):
+        cfg, ready = _effective_config()
+        if ready:
+            break
         if sys.stdin and sys.stdin.isatty():
             cfg = ensure_config(cfg)
             if not cfg:
                 return
-        else:
-            from credentials import migrate_ini_placeholder  # noqa: F401
-            from shell.app import Shell
-            log.info("首次运行且无控制台，打开 GUI 配置向导")
-            Shell(SetupFacade()).mainloop()
-            return
-    from credentials import migrate_ini_placeholder
-    cfg = migrate_ini_placeholder(cfg)
-    keeper, tray, _facade = assemble(cfg)
-    if tray is not None:
-        threading.Thread(target=keeper.run, daemon=True).start()
-        try:
-            tray.icon.run(setup=lambda ic: setattr(ic, "visible", True))
-        except Exception as exc:  # noqa: BLE001 无桌面会话（RDP/服务）时降级
-            log.warning("托盘运行失败（%s），转纯后台模式", exc)
-            keeper.run()
-            return
-        keeper.stop_evt.set()
-        keeper.force_evt.set()
+            continue
+        # 无控制台（frozen 双击）：GUI 向导，保存后 loop 重启
+        from shell.app import Shell
+        log.info("首次运行且无控制台，打开 GUI 配置向导")
+        Shell(SetupFacade()).mainloop()
+        cfg2, ready2 = _effective_config()
+        if ready2:
+            continue  # 用户已保存 → 下轮启动守护
+        log.info("向导关闭且未配置，退出")
+        return
     else:
+        return
+
+    keeper, tray, _facade = assemble(cfg)
+    if tray is None:
         keeper.run()  # 纯后台阻塞
+        return
+    # 单一启动点：先起 keeper 线程，icon.run 抛错则停线程再降级（审查 P1-15）
+    kt = threading.Thread(target=keeper.run, daemon=True)
+    kt.start()
+    try:
+        tray.icon.run(setup=lambda ic: setattr(ic, "visible", True))
+    except Exception as exc:  # noqa: BLE001 无桌面会话（RDP/服务）
+        log.warning("托盘运行失败（%s），转纯后台模式", exc)
+        keeper.stop_evt.set(); keeper.force_evt.set(); kt.join(timeout=5)
+        keeper.run()
+        return
+    keeper.stop_evt.set(); keeper.force_evt.set(); kt.join(timeout=5)
 
 
 if __name__ == "__main__":

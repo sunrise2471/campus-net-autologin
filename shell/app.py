@@ -15,8 +15,7 @@ import tkinter as tk
 from tkinter import messagebox, ttk
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from kernel_api import STATE_COLORS, STATE_LABELS, MockKernel  # noqa: E402
+from .kernel_api import STATE_COLORS, STATE_LABELS  # noqa: E402
 
 # ---- 工业仪表调色板（暗色默认，CSS 变量式集中定义） ----
 BG = "#14161a"          # 底色：近黑，带一点冷
@@ -210,7 +209,8 @@ class Shell(tk.Tk):
 
 
 def main() -> None:
-    kernel = MockKernel()  # 接入期：RealKernel()
+    from .kernel_api import MockKernel  # 仅 dev 独立运行用
+    kernel = MockKernel()
     Shell(kernel).mainloop()
 
 
