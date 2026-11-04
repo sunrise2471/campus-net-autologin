@@ -320,14 +320,27 @@ class Shell(tk.Tk):
             messagebox.showwarning("缺信息", "账号和服务器必填", parent=self)
             return
         ok, msg = self.kernel.test_credentials(user, pwd, server)
+        wizard = getattr(self.kernel, "needs_setup", False)
         if not ok:
-            messagebox.showerror("测试失败", msg or "未知错误", parent=self)
+            # P1-2：不在校园网/门户宕机时也要能先把凭据存好，
+            # 联网后的重试交给常驻守护，不要让首配卡死在联网测试上。
+            save_anyway = messagebox.askyesno(
+                "测试失败", f"{msg or '未知错误'}\n\n"
+                "可能是不在校园网或门户暂时不可达。仍要保存凭据吗？\n"
+                "（保存后守护会在联网时自动重试登录）", parent=self)
+            if not save_anyway:
+                return
+            self.kernel.save_credentials(user, pwd, server)
+            if wizard:
+                self.destroy()  # 保存即交棒，下轮启动守护
+                return
+            messagebox.showinfo("已保存", "凭据已保存，守护会在联网时自动重试", parent=self)
             return
         self.kernel.save_credentials(user, pwd, server)
         # 向导保存成功 → 关窗交棒：app_main 启动环检测到凭据就绪即拉起守护
         # （少操作：保存后无需手动关窗；trouble-maker P2-7 顺带清掉
         # apply_credentials 死分支与孤儿 _exit_wizard）
-        if getattr(self.kernel, "needs_setup", False):
+        if wizard:
             messagebox.showinfo("已保存", "登录验证通过，守护即将开始工作", parent=self)
             self.destroy()
             return

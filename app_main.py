@@ -34,6 +34,24 @@ def _store_password(user: str, pwd: str) -> str:
         return pwd
 
 
+def _disk_values(values: dict) -> dict:
+    """持久化用的配置：磁盘 ini 现值 + 本次提交的键。
+
+    两条安全/正确性约束（2026-11-04 实证 P0）：
+    1) 运行态 cfg["password"] 是从 keyring 还原的真实密码，绝不能写回 ini
+       —— 一律基于磁盘值（<keyring> 占位或明文遗留），不碰运行态。
+    2) 只覆盖本次提交的键，用户手工编辑 ini 的其它键不被旧快照回滚。
+    """
+    from shell.credentials import PLACEHOLDER
+    disk = load_config()
+    disk.update({kk: str(vv) for kk, vv in values.items()})
+    # 面板不提交 password；即使提交，也强制保持占位（明文遗留除外）
+    disk["password"] = PLACEHOLDER if "password" not in values else str(values["password"])
+    # response.* 是 [response] 段的合并视图，不写回 [keeper]（save_config 已保留
+    # 原段）——否则 ini 里会多出无意义脏键，且下次 load_config 段语义混乱。
+    return {kk: vv for kk, vv in disk.items() if not kk.startswith("response.")}
+
+
 class KeeperFacade:
     """把运行中的 Keeper 适配为 shell.Kernel 协议（面板只认这个接口）。"""
 
@@ -60,9 +78,10 @@ class KeeperFacade:
 
     def test_credentials(self, username: str, password: str, server: str) -> tuple[bool, str]:
         # 一次性探针，绝不改运行中 keeper 的 cfg/form（审查 P0-3）；
-        # 传入临时 cfg 副本（仅替换待测 server/账号），与主链路同构
+        # 传入临时 cfg 副本（仅替换待测 server/账号），与主链路同构。
+        # 密码留空 = 用已存密码测试（P1-4：别让"仅改服务器"被门户拒绝）
         cfg = {**self.k.cfg, "server": server, "username": username}
-        return Keeper.probe_login(cfg, username, password)
+        return Keeper.probe_login(cfg, username, password or self.k.cfg.get("password", ""))
 
     def detect_portal(self) -> str:
         from keeper import detect_portal
@@ -72,21 +91,34 @@ class KeeperFacade:
                              login_page=str(self.k.cfg.get("login_page", "")))
 
     def save_credentials(self, username: str, password: str, server: str) -> None:
-        stored = _store_password(username, password)
         k = self.k
-        k.cfg.update({"username": username, "server": server, "password": stored})
-        k.form = {**k.form, "userName": username, "pwd": password}
-        save_config(k.cfg)  # 增量写，保留 [form]（审查 P1-10）
+        # 密码留空 = 不改已存凭据（P1-4）：不重写 keyring、不清空运行态/表单。
+        # 运行态 cfg["password"] 始终是真实密码，磁盘才用 <keyring> 占位。
+        has_new_pwd = bool(password)
+        stored = _store_password(username, password) if has_new_pwd else None
+        k.cfg.update({"username": username, "server": server})
+        if has_new_pwd:
+            k.cfg["password"] = password  # 真实密码（与磁盘占位分离）
+        k.form = {**k.form, "userName": username,
+                  "pwd": password if has_new_pwd else k.form.get("pwd", "")}
+        disk = _disk_values({"username": username, "server": server})
+        if has_new_pwd:
+            disk["password"] = stored
+        save_config(disk)
         k.request_reconnect()  # 改完立即用新凭据重连（审查 P1-14）
 
     def get_settings(self) -> dict:
         return dict(self.k.cfg)
 
     def save_settings(self, values: dict) -> None:
-        """设置页保存：合并 cfg → ini 持久化 → 热重载（保存即生效）。"""
+        """设置页保存：磁盘 ini 现值 + 提交键 → 持久化 → 热重载（保存即生效）。
+
+        基于磁盘而非运行态快照：避免真实密码明文落盘、避免回滚手工 ini 编辑。
+        """
         k = self.k
+        disk = _disk_values(values)
+        save_config(disk)
         k.cfg.update({kk: str(vv) for kk, vv in values.items()})
-        save_config(k.cfg)
         k.apply_config(dict(k.cfg))
 
 
@@ -130,9 +162,7 @@ class SetupFacade:
         return load_config()
 
     def save_settings(self, values: dict) -> None:
-        cfg = load_config()
-        cfg.update({kk: str(vv) for kk, vv in values.items()})
-        save_config(cfg)
+        save_config(_disk_values(values))
 
 
 def assemble(cfg):
@@ -226,7 +256,14 @@ def main() -> None:
         # 无控制台（frozen 双击）：GUI 向导，保存后 loop 重启
         from shell.app import Shell
         log.info("首次运行且无控制台，打开 GUI 配置向导")
-        Shell(SetupFacade()).mainloop()
+        try:
+            Shell(SetupFacade()).mainloop()
+        except Exception as exc:  # noqa: BLE001 无桌面/Session 0/Tk 初始化失败
+            # pythonw 下无控制台，warning 日志是用户唯一可见线索
+            log.warning("配置向导无法启动（%s）：无桌面会话或缺少图形环境；"
+                        "请在有桌面的会话中运行一次，或手动编辑 %s 填好账号密码",
+                        exc, CONFIG_FILE)
+            return
         cfg2, ready2 = _effective_config()
         if ready2:
             continue  # 用户已保存 → 下轮启动守护
@@ -247,6 +284,9 @@ def main() -> None:
     except Exception as exc:  # noqa: BLE001 无桌面会话（RDP/服务）
         log.warning("托盘运行失败（%s），转纯后台模式", exc)
         keeper.stop_evt.set(); keeper.force_evt.set(); kt.join(timeout=5)
+        # 降级后要重新进入守护循环：先清掉停止标志，否则 run() 的
+        # while not stop_evt.is_set() 立即为假 → 探测一次就退出（P1-3）
+        keeper.stop_evt.clear()
         keeper.run()
         return
     keeper.stop_evt.set(); keeper.force_evt.set(); kt.join(timeout=5)

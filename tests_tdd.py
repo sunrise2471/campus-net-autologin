@@ -1348,6 +1348,228 @@ def t19_compat_cli_reads_response_ini():
 check("兼容性自检 CLI 可用", t19_compat_cli)
 check("自检 CLI 读取 [response] 配置", t19_compat_cli_reads_response_ini)
 
+print("== 循环20：实用性 P1（凭据安全 + 空密码语义）==")
+
+
+def _live_keeper(tmp):
+    """构造运行态 Keeper 并返回 (facade, keeper, 哨兵密码)。
+
+    哨兵密码运行时随机生成，模拟「从 keyring 还原的真实密码」；ini 里始终
+    写 <keyring> 占位（不是可用凭据）。源码/测试不含任何凭据字面量。
+    """
+    import secrets
+    import keeper as _k
+    import app_main
+    import shell.keeper_paths as _kp
+    sentinel = "sentinel-" + secrets.token_urlsafe(12)
+    tmp.write_text("[keeper]\nusername = u\npassword = <keyring>\n", encoding="utf-8")
+    old_cfg, old_p = _k.CONFIG_FILE, _kp.CONFIG_FILE
+    _k.CONFIG_FILE, _kp.CONFIG_FILE = tmp, tmp
+    try:
+        live = dict(_k.DEFAULTS, username="u", password=sentinel,
+                    server="https://portal.example.edu")
+        k = _k.Keeper(live)
+        yield app_main.KeeperFacade(k), k, sentinel, old_cfg, old_p
+    finally:
+        _k.CONFIG_FILE, _kp.CONFIG_FILE = old_cfg, old_p
+
+
+def t20_save_settings_no_plaintext_leak():
+    """点「保存设置」不得把 keyring 还原的真实密码明文写回 ini（P0 安全）。"""
+    import tempfile
+    tmp = Path(tempfile.mkdtemp()) / "config.ini"
+    for f, k, sentinel, _, _ in _live_keeper(tmp):
+        f.save_settings({"interval": "5"})
+        text = tmp.read_text(encoding="utf-8")
+        assert sentinel not in text, "真实密码被明文写回 ini（凭据泄露）"
+        assert "<keyring>" in text, "应保留 <keyring> 占位符"
+
+
+def t20_save_settings_keeps_manual_ini_edits():
+    """保存设置页不得用旧快照覆盖用户手工改的 ini 键。"""
+    import tempfile
+    tmp = Path(tempfile.mkdtemp()) / "config.ini"
+    for f, k, sentinel, _, _ in _live_keeper(tmp):
+        # 模拟用户手工编辑 ini（运行态快照里没有这个改动）
+        text = tmp.read_text(encoding="utf-8").replace(
+            "password = <keyring>", "password = <keyring>\nprobe_timeout = 9")
+        tmp.write_text(text, encoding="utf-8")
+        f.save_settings({"interval": "5"})
+        out = tmp.read_text(encoding="utf-8")
+        assert "probe_timeout = 9" in out, "手工改的键被旧快照回滚了"
+
+
+def t20_blank_password_not_overwrite():
+    """密码留空保存：不改已存密码（运行态/表单都不丢），也不写空密码进 ini。"""
+    import tempfile
+    tmp = Path(tempfile.mkdtemp()) / "config.ini"
+    for f, k, sentinel, _, _ in _live_keeper(tmp):
+        f.save_credentials("u", "", "https://new.example.edu")
+        assert k.cfg["password"] == sentinel, "运行态密码不应被清空"
+        assert k.form["pwd"] == sentinel, "登录表单不应丢密码"
+        text = tmp.read_text(encoding="utf-8")
+        assert "<keyring>" in text and sentinel not in text, "ini 应仍是占位"
+        assert "https://new.example.edu" in text, "server 应正常更新"
+
+
+def t20_blank_password_test_uses_stored():
+    """密码留空点「测试」时，用已存密码去测，不因空密码被门户拒绝。"""
+    import keeper as _k
+    import tempfile
+    tmp = Path(tempfile.mkdtemp()) / "config.ini"
+    seen = {}
+    old_probe = _k.Keeper.probe_login
+    try:
+        def fake_probe(cfg, user, pwd):
+            seen["pwd"] = pwd
+            return True, "ok"
+        _k.Keeper.probe_login = staticmethod(fake_probe)
+        for f, k, sentinel, _, _ in _live_keeper(tmp):
+            ok, _ = f.test_credentials("u", "", "https://portal.example.edu")
+            assert ok is True
+            assert seen["pwd"] == sentinel, \
+                f"空密码测试应使用已存密码，实际 {seen['pwd']!r}"
+    finally:
+        _k.Keeper.probe_login = old_probe
+
+
+def t20_response_keys_not_written_into_keeper_section():
+    """[response] 词表键不得被 save_settings 写进 [keeper] 段（段语义隔离）。"""
+    import tempfile
+    tmp = Path(tempfile.mkdtemp()) / "config.ini"
+    for f, k, sentinel, _, _ in _live_keeper(tmp):
+        tmp.write_text("[keeper]\nusername = u\npassword = <keyring>\n"
+                       "[response]\nsuccess_marks = authed_ok\n", encoding="utf-8")
+        f.save_settings({"interval": "5"})
+        keeper_section = tmp.read_text(encoding="utf-8").split("[response]")[0]
+        assert "response." not in keeper_section, \
+            "response.* 键不该出现在 [keeper] 段"
+        assert "[response]" in tmp.read_text(encoding="utf-8"), "[response] 段应保留"
+
+
+check("保存设置不泄露明文密码", t20_save_settings_no_plaintext_leak)
+check("保存设置不覆盖手工 ini 编辑", t20_save_settings_keeps_manual_ini_edits)
+check("空密码不覆盖已存凭据", t20_blank_password_not_overwrite)
+check("空密码测试用已存密码", t20_blank_password_test_uses_stored)
+check("response 键不混入 keeper 段", t20_response_keys_not_written_into_keeper_section)
+
+print("== 循环21：实用性 P1（首跑健壮性 + 降级空转）==")
+
+
+def t21_wizard_crash_does_not_kill_startup():
+    """无桌面会话构造/运行向导抛 TclError 时，main 不崩溃且给出可读日志。"""
+    import app_main
+    import tkinter as tk
+    from unittest.mock import patch
+    calls = {"warn": []}
+
+    def boom(*a, **kw):
+        raise tk.TclError("no display name and no $DISPLAY")
+
+    log = app_main.logging.getLogger("keeper")
+    with patch.object(app_main, "_effective_config", return_value=({}, False)), \
+         patch.object(app_main, "acquire_single_instance", return_value=True), \
+         patch.object(app_main, "setup_logging", lambda: None), \
+         patch("shell.app.Shell", side_effect=boom), \
+         patch.object(log, "warning", side_effect=lambda *a, **kw: calls["warn"].append(a)):
+        old_stdin = app_main.sys.stdin
+        try:
+            app_main.sys.stdin = type("S", (), {"isatty": lambda self: False})()
+            app_main.main()  # 不得抛出
+        finally:
+            app_main.sys.stdin = old_stdin
+    assert calls["warn"], "向导异常应记 warning 日志（pythonw 下用户唯一可见线索）"
+
+
+def t21_offline_save_still_persists():
+    """测试凭据失败时，用户选择「仍要保存」后凭据必须落地（P1-2 离线可配）。"""
+    import tkinter as tk
+    from unittest.mock import patch
+    from shell.app import Shell
+
+    saved = []
+
+    class K:
+        needs_setup = True
+        def snapshot(self):
+            return {"state": "starting", "detail": "", "interval": 3, "reject_remaining": 0}
+        def fetch_flux(self): return {}
+        def force_reconnect(self): ...
+        def on_change(self, cb): ...
+        def save_credentials(self, u, p, s): saved.append((u, p, s))
+        def test_credentials(self, u, p, s): return False, "门户解析失败（疑似不在校园网）"
+        def detect_portal(self): return ""
+        def get_settings(self): return {}
+        def save_settings(self, v): ...
+
+    try:
+        win = Shell(K())
+    except tk.TclError:
+        raise _Skip("无桌面会话，向导 UI 用例不适用")
+    try:
+        win.e_user.insert(0, "u")
+        win.e_pwd.insert(0, "p")
+        win.e_server.insert(0, "https://portal.example.edu")
+        with patch("shell.app.messagebox.askyesno", return_value=True), \
+             patch("shell.app.messagebox.showerror"), \
+             patch("shell.app.messagebox.showinfo"):
+            win._on_save_test()
+        assert saved, "测试失败但选了仍要保存，凭据应落地"
+    finally:
+        # 向导态保存成功后窗口已 destroy，重复销毁会抛 TclError
+        try:
+            win.destroy()
+        except tk.TclError:
+            pass
+
+
+def t21_fallback_run_does_not_spin_once():
+    """经 main() 降级路径：进入第二次 keeper.run() 时 stop_evt 必须是清空的，
+    否则 while not stop_evt.is_set() 立即为假 → 探测一次就退出（P1-3）。"""
+    import app_main
+    from unittest.mock import patch
+    import threading as _th
+
+    states = []
+
+    class FakeKeeper:
+        def __init__(self):
+            self.stop_evt = _th.Event()
+            self.force_evt = _th.Event()
+            self.interval = 3
+            self.extra_wait = 0.0
+        def run(self):
+            # 记录「进入 run 时停止标志是否已置位」——这是降级能否持续的关键
+            states.append(self.stop_evt.is_set())
+            if len(states) >= 2:
+                raise RuntimeError("stop")  # 避免真跑第二次循环
+        def request_reconnect(self): ...
+
+    class FakeTray:
+        def __init__(self, k): self.icon = self
+        def run(self, setup=None): raise RuntimeError("no desktop")
+
+    fk = FakeKeeper()
+    log = app_main.logging.getLogger("keeper")
+    with patch.object(app_main, "setup_logging", lambda: None), \
+         patch.object(app_main, "acquire_single_instance", return_value=True), \
+         patch.object(app_main, "_effective_config", return_value=({}, True)), \
+         patch.object(app_main, "assemble", return_value=(fk, FakeTray(fk), None)), \
+         patch.object(log, "warning", lambda *a, **kw: None):
+        try:
+            app_main.main()
+        except RuntimeError:
+            pass
+    # 第一次（kt 线程）进入时 stop 未置位；降级第二次进入时必须也未置位
+    assert len(states) >= 2, f"降级路径未重新进入 run，记录={states!r}"
+    assert states[1] is False, \
+        f"降级后 stop_evt 仍置位会导致一次探测即退出，实际 {states!r}"
+
+
+check("向导异常不击穿启动", t21_wizard_crash_does_not_kill_startup)
+check("离线可选仍要保存", t21_offline_save_still_persists)
+check("降级后持续守护不空转", t21_fallback_run_does_not_spin_once)
+
 print(f"\n结果: PASS={len(PASS)} FAIL={len(FAIL)} SKIP={len(SKIP)}"
       + ("（真实门户项未启用）" if not LIVE and SKIP else ""))
 sys.exit(1 if FAIL else 0)
