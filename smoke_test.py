@@ -10,7 +10,7 @@ assert m.clamp(0, 1, 300, "x") == 1
 assert m.clamp(999, 1, 300, "x") == 300
 assert m.clamp(3, 1, 300, "x") == 3
 
-# 2) 登录响应解析：实测单引号伪 JSON（a.stu.edu.cn 真实格式）
+# 2) 登录响应解析：实测单引号伪 JSON（portal.example.edu 真实格式）
 f = m.Keeper.parse_login
 assert f("{'success':true,'msg':'ok'}") == (True, "")
 assert f('{"success":true,"msg":"ok"}') == (True, "")

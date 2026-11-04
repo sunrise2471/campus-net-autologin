@@ -353,7 +353,7 @@ def t9_setup_facade_enables_startup():
         _, ready_before = app_main._effective_config()
         assert ready_before is False, "空配置应判未就绪"
         # SetupFacade 写配置（密码进 keyring，ini 存占位）
-        app_main.SetupFacade().save_credentials(test_user, "pw", "https://a.stu.edu.cn")
+        app_main.SetupFacade().save_credentials(test_user, "pw", "https://portal.example.edu")
         # 保存后：keyring 有密码 → 就绪
         _, ready_after = app_main._effective_config()
         assert ready_after is True, "向导保存后应判就绪（可启动守护）"
@@ -372,7 +372,7 @@ def t9_probe_login_no_mutation():
     require_live()  # 向真实门户 POST 假凭据属攻击面，默认跳过（trouble-maker P1-12）
     import keeper as _k
     # 用假凭据走真实服务器（预期被拒），验证返回契约且不抛
-    cfg = dict(_k.DEFAULTS, server="https://a.stu.edu.cn")
+    cfg = dict(_k.DEFAULTS, server="https://portal.example.edu")
     ok, msg = _k.Keeper.probe_login(cfg, "__nope__", "__nope__")
     assert isinstance(ok, bool) and isinstance(msg, str)
     assert ok is False, "假凭据不应成功"
@@ -600,19 +600,19 @@ print("== 循环12：门户自动探测（少填：302 劫持页自报门户地�
 def t12_parse_location_basic():
     """302 Location → 门户基址（scheme+host），路径查询丢弃。"""
     from keeper import parse_portal_location as P
-    assert P({"Location": "http://1.1.1.2/ac_portal/pc.html?ret=x"}) == "http://1.1.1.2"
-    assert P({"Location": "https://a.stu.edu.cn/portal/"}) == "https://a.stu.edu.cn"
-    assert P({"location": "http://1.1.1.2/"}) == "http://1.1.1.2", "header 大小写不敏感"
+    assert P({"Location": "http://10.0.0.1/ac_portal/pc.html?ret=x"}) == "http://10.0.0.1"
+    assert P({"Location": "https://portal.example.edu/portal/"}) == "https://portal.example.edu"
+    assert P({"location": "http://10.0.0.1/"}) == "http://10.0.0.1", "header 大小写不敏感"
 
 
 def t12_parse_location_security_rejects():
     """安全边界：非 http/https、环回、localhost、链路本地一律拒绝（防钓鱼重定向）。
 
-    注：校园门户本就住在私有段（1.1.1.2/10.x/172.16-31/28.x）——这些是产品
+    注：校园门户本就住在私有段（10.0.0.1/10.x/172.16-31/28.x）——这些是产品
     核心目标，不拒绝；但凭据绝不自动发送，探测阶段只做无凭据 GET 指纹验证。
     """
     from keeper import parse_portal_location as P
-    assert P({"Location": "ftp://1.1.1.2/"}) == ""
+    assert P({"Location": "ftp://10.0.0.1/"}) == ""
     assert P({"Location": "javascript:alert(1)"}) == ""
     assert P({"Location": "http://127.0.0.1:8080/"}) == ""
     assert P({"Location": "http://localhost/"}) == ""
@@ -634,11 +634,11 @@ def t12_detect_portal_happy():
     def fake_http(host, ip, path, **kw):
         calls.append((host, path))
         if "generate_204" in path:
-            return 302, {"Location": "http://1.1.1.2/ac_portal/pc.html"}, ""
+            return 302, {"Location": "http://10.0.0.1/ac_portal/pc.html"}, ""
         return 200, {}, "<html>opr=pwdLogin ac_portal</html>"
 
     got = detect_portal(_http=fake_http)
-    assert got == "http://1.1.1.2", got
+    assert got == "http://10.0.0.1", got
     assert any("pc.html" in c[1] or "login" in c[1] for c in calls), calls
 
 
@@ -652,7 +652,7 @@ def t12_detect_portal_rejects_no_credential_leak():
 
     def http_fake_portal(host, ip, path, **kw):
         if "generate_204" in path:
-            return 302, {"Location": "http://1.1.1.2/"}, ""
+            return 302, {"Location": "http://10.0.0.1/"}, ""
         return 200, {}, "<html>router admin login</html>"  # 无 ac_portal 指纹
     assert detect_portal(_http=http_fake_portal) == "", "指纹不符不得采信"
 
@@ -688,7 +688,7 @@ def t13_wizard_auto_detect():
             return True, "ok"
 
         def detect_portal(self):
-            return "http://1.1.1.2"
+            return "http://10.0.0.1"
 
     win = Shell(K())
     try:
@@ -697,10 +697,10 @@ def t13_wizard_auto_detect():
         while time.time() < deadline:
             win.update()
             got = win.e_server.get()
-            if got == "http://1.1.1.2":
+            if got == "http://10.0.0.1":
                 break
             time.sleep(0.05)
-        assert got == "http://1.1.1.2", f"服务器应自动填入探测到的门户，实际 {got!r}"
+        assert got == "http://10.0.0.1", f"服务器应自动填入探测到的门户，实际 {got!r}"
         # 重试按钮存在
         found = []
 
@@ -817,10 +817,10 @@ def t14_l2_probe_throttled():
 def t14_config_values_stripped():
     """ini 值首尾空白清洗：server 尾空格不再让 DNS 永远失败（P1-13/P2-17）。"""
     def run(tmp):
-        tmp.write_text("[keeper]\nserver = https://a.stu.edu.cn  \n",
+        tmp.write_text("[keeper]\nserver = https://portal.example.edu  \n",
                        encoding="utf-8")
         cfg = _km.load_config()
-        assert cfg["server"] == "https://a.stu.edu.cn", repr(cfg["server"])
+        assert cfg["server"] == "https://portal.example.edu", repr(cfg["server"])
     _with_temp_config(run)
 
 
@@ -997,11 +997,11 @@ def t16_portal_target_dns_fallback():
     from keeper import DEFAULTS, Keeper
     cfg = dict(DEFAULTS)
     cfg.update({"username": "u", "password": "p",
-                "server": "https://a.example.edu.cn", "campus_dns": "10.129.17.10"})
+                "server": "https://a.example.edu.cn", "campus_dns": "10.0.0.1"})
     k = Keeper(cfg)
     old_r, old_s = _k.campus_dns_resolve, _k.system_dns_resolve
     try:
-        _k.campus_dns_resolve = lambda *a, **kw: ""   # 汕大 DNS 在他校不可达
+        _k.campus_dns_resolve = lambda *a, **kw: ""   # 参考校 DNS 在他校不可达
         _k.system_dns_resolve = lambda h: "1.2.3.4"
         host, ip = k._portal_target()
         assert ip == "1.2.3.4", f"校园 DNS 失败应回退系统 DNS，实际 {ip!r}"
@@ -1011,10 +1011,10 @@ def t16_portal_target_dns_fallback():
 
 
 def t16_src_filter_covers_mihomo_default():
-    """fake-ip/虚拟源过滤须覆盖 mihomo 默认段 198.18-199（"28."只是汕大现象）。"""
+    """fake-ip/虚拟源过滤须覆盖 mihomo 默认段 198.18-199（"28."只是参考校现象）。"""
     from keeper import is_usable_src
-    assert is_usable_src("172.29.153.208") is True
-    assert is_usable_src("28.0.0.15") is False, "汕大 fake-ip 段"
+    assert is_usable_src("192.0.2.10") is True
+    assert is_usable_src("28.0.0.15") is False, "参考校 fake-ip 段"
     assert is_usable_src("198.18.0.5") is False, "mihomo 默认 fake-ip 段"
     assert is_usable_src("198.19.9.9") is False
     assert is_usable_src("127.0.0.1") is False
@@ -1025,11 +1025,11 @@ def t16_src_filter_covers_mihomo_default():
 def t16_lan_probe_is_dns_itself():
     """探测地址直接用 campus_dns 本身（UDP connect 不出包，选路精确到
     可达 DNS 的那张卡；旧 /16 推导在 /24 内网会选错默认路由）。
-    取代循环12的 /16 推导断言（评估 P-3：那是汕大 /16 观测的普适化）。
-    通用化后未配 DNS 回落通用公网地址（不再绑定汕大 172.29 段）。"""
+    取代循环12的 /16 推导断言（评估 P-3：那是参考校 /16 观测的普适化）。
+    通用化后未配 DNS 回落通用公网地址（不绑定任何学校内网段）。"""
     import keeper as _k
     from keeper import lan_probe_address as L
-    assert L("10.129.17.10") == "10.129.17.10"
+    assert L("10.0.0.1") == "10.0.0.1"
     assert L("192.168.1.1") == "192.168.1.1"
     assert L("") == _k.LAN_PROBE_FALLBACK      # 未配置 → 通用公网地址
     assert L("not-an-ip") == _k.LAN_PROBE_FALLBACK
@@ -1042,27 +1042,28 @@ check("守护链路 DNS 回退", t16_portal_target_dns_fallback)
 check("源地址过滤覆盖 mihomo 段", t16_src_filter_covers_mihomo_default)
 check("探测地址=DNS 本身", t16_lan_probe_is_dns_itself)
 
-print("== 循环17：通用性 A（去汕大默认值）==")
+print("== 循环17：通用性 A（去参考校默认值）==")
 
 
 def t17_defaults_are_school_neutral():
-    """默认配置不得绑定汕大专属地址：server 预填、校园 DNS、门户 IP 均须通用。"""
+    """默认配置不得绑定参考校专属地址：server 预填、校园 DNS、门户 IP 均须通用。"""
     from keeper import DEFAULTS
-    assert "stu.edu.cn" not in DEFAULTS["server"], "默认 server 不应预填汕大域名"
+    assert DEFAULTS["server"] == "", "默认 server 应留空（不预填任何学校域名）"
     assert DEFAULTS["campus_dns"] == "", "未配校园 DNS 时应留空→走系统 DNS 回退"
-    assert "1.1.1.2" not in str(DEFAULTS.get("probe_ips", "")), "锚点不应写汕大门户 IP"
+    assert "10.0.0.1" not in str(DEFAULTS.get("probe_ips", "")), "锚点不应写参考校门户 IP"
 
 
-def t17_lan_probe_no_stu_fallback():
-    """campus_dns 未配置时，选路探测地址须是通用公网地址而非汕大 172.29 段。"""
+def t17_lan_probe_no_school_fallback():
+    """campus_dns 未配置时，选路探测地址须是通用公网地址而非任何学校内网段。"""
+    import keeper as _k
     from keeper import lan_probe_address as L
     v = L("")
-    assert not v.startswith("172.29."), f"空 DNS 不应回落到汕大段，实际 {v!r}"
+    assert v == _k.LAN_PROBE_FALLBACK, f"空 DNS 应回落通用公网地址，实际 {v!r}"
     assert v, "仍须返回一个可用于 UDP connect 选路的地址"
 
 
 def t17_probe_login_uses_system_dns_when_no_campus_dns():
-    """未配校园 DNS 时，凭据探针应走系统 DNS 解析用户填的 host（不回落汕大 DNS）。"""
+    """未配校园 DNS 时，凭据探针应走系统 DNS 解析用户填的 host（不回落参考校 DNS）。"""
     import keeper as _k
     seen = {}
 
@@ -1088,7 +1089,7 @@ def t17_probe_login_uses_system_dns_when_no_campus_dns():
         _k.discover_physical_ip, _k.physical_http = old_disc, old_http
 
 
-def t17_wizard_does_not_prefill_stu_url():
+def t17_wizard_no_school_prefill():
     """首配向导初始服务器框不得预填任何学校域名（由自动探测/手填决定）。"""
     import tkinter as tk
     from shell.app import Shell
@@ -1112,7 +1113,7 @@ def t17_wizard_does_not_prefill_stu_url():
         raise _Skip("无桌面会话，向导 UI 用例不适用")
     try:
         val = win.e_server.get()
-        assert "stu.edu.cn" not in val, f"向导不应预填汕大域名，实际 {val!r}"
+        assert val == "", f"向导服务器框初始应为空，实际 {val!r}"
     finally:
         win.destroy()
 
@@ -1139,10 +1140,10 @@ def t17_campus_dns_resolve_empty_does_not_send():
         _k.socket.socket = old_socket
 
 
-check("默认值不含汕大专属地址", t17_defaults_are_school_neutral)
-check("空 DNS 选路不回落汕大段", t17_lan_probe_no_stu_fallback)
+check("默认值不含参考校专属地址", t17_defaults_are_school_neutral)
+check("空 DNS 选路不回落参考校段", t17_lan_probe_no_school_fallback)
 check("凭据探针无校园 DNS 走系统 DNS", t17_probe_login_uses_system_dns_when_no_campus_dns)
-check("向导不预填汕大域名", t17_wizard_does_not_prefill_stu_url)
+check("向导不预填参考校域名", t17_wizard_no_school_prefill)
 check("空校园 DNS 不发包", t17_campus_dns_resolve_empty_does_not_send)
 
 print("== 循环18：通用性 B（端点可配 + 旁路同构）==")
@@ -1237,7 +1238,7 @@ def t18_probe_login_shares_cfg_paths():
 
 
 def t18_detect_portal_uses_cfg_anchors():
-    """自动探测必须使用调用方传入的 probe_ips，不回落内置汕大锚点。"""
+    """自动探测必须使用调用方传入的 probe_ips，不回落内置参考校锚点。"""
     import keeper as _k
     seen = []
 
@@ -1260,11 +1261,11 @@ print("== 循环19：通用性 B3/C（响应词表可配 + 兼容性自检）=="
 
 
 def t19_response_marks_defaults_keep_behavior():
-    """默认词表必须精确等于现有汕大词典（向后兼容，不偷偷改判定结果）。"""
+    """默认词表必须精确等于现有参考校词典（向后兼容，不偷偷改判定结果）。"""
     from keeper import RESPONSE_DEFAULTS
     assert "noauth" in RESPONSE_DEFAULTS["transient_marks"]
     assert "not taken" in RESPONSE_DEFAULTS["transient_marks"]
-    assert "1.1.1.2" in RESPONSE_DEFAULTS["hijack_marks"]
+    assert "ac_portal" in RESPONSE_DEFAULTS["hijack_marks"]
     assert "成功" in RESPONSE_DEFAULTS["success_marks"]
 
 
@@ -1924,7 +1925,7 @@ def t26_sim_end_to_end_multi_dialect():
     零改动直驱——证明的是"任何符合公开 ac_portal 规范的门户都能用"。"""
     import keeper as _k
     dialects = [
-        ("汕大伪JSON", "{'success':true,'msg':'ok'}"),
+        ("伪JSON", "{'success':true,'msg':'ok'}"),
         ("标准JSON", '{"ret_code":0,"msg":"登录成功"}'),
         ("英文", "login successful"),
     ]

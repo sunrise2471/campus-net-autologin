@@ -123,10 +123,10 @@ class MockKernel:
         return True, "演示环境：凭据校验通过"
 
     def detect_portal(self) -> str:
-        return "http://1.1.1.2"
+        return "http://10.0.0.1"
 
     def get_settings(self) -> dict:
-        return {"interval": "3", "probe_timeout": "3", "campus_dns": "10.129.17.10"}
+        return {"interval": "3", "probe_timeout": "3", "campus_dns": "10.0.0.1"}
 
     def save_settings(self, values: dict) -> None:
         self._detail = f"已保存设置（演示）：{sorted(values)}"

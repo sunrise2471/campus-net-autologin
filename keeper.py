@@ -60,7 +60,7 @@ LOG_FILE: Path = BASE_DIR / "keeper.log"
 
 # 通用默认值：不绑定任何具体学校。server 留空由向导自动探测/手填，
 # campus_dns 留空时解析走系统 DNS（异校零配置可用），锚点用公共 DNS IP。
-# 各校差异一律走 config.ini / 面板，不再内置汕大地址。
+# 各校差异一律走 config.ini / 面板，不再内置参考校地址。
 LAN_PROBE_FALLBACK = "223.5.5.5"  # 通用公网地址：仅用于 UDP connect 选路，不出包
 
 DEFAULTS = {
@@ -442,7 +442,7 @@ def parse_portal_location(headers: dict) -> str:
     - 仅接受 http/https；拒绝 javascript/ftp 等一切其他 scheme；
     - 拒绝环回（127.x/::1）、localhost、链路本地（169.254.x）——这些永远
       不是校园门户；
-    - 校园门户本就住在私有段（1.1.1.2/10.x/172.16-31/28.x），属产品目标，
+    - 校园门户本就住在私有段（10.0.0.1/10.x/172.16-31/28.x），属产品目标，
       不拒绝；凭据绝不在此阶段发送——detect_portal 只做无凭据 GET 指纹验证。
     解析失败/不可信一律返回 ""（宁可不填，不猜）。
     """
@@ -470,14 +470,14 @@ def parse_portal_location(headers: dict) -> str:
             # 0.0.0.0/组播段永远不是校园门户（审查 P2-4）
             return ""
     except ValueError:
-        pass  # 域名形态（如 a.stu.edu.cn）：放行，由后续指纹验证把关
+        pass  # 域名形态（如 portal.example.edu）：放行，由后续指纹验证把关
     port = f":{u.port}" if u.port else ""
     return f"{u.scheme}://{host}{port}"
 
 
 # ---------------- 核心逻辑 ----------------
 
-FAKEIP_PREFIX = "28."  # 汕大环境实测的 fake-ip 段（注意：mihomo 默认是
+FAKEIP_PREFIX = "28."  # 参考校环境实测的 fake-ip 段（注意：mihomo 默认是
                        # 198.18.0.0/16，"28."只是本地现象——两段都要过滤，
                        # 见 EXCLUDED_SRC_PREFIXES；2026-11-04 评估 P-3）
 
@@ -488,7 +488,7 @@ EXCLUDED_SRC_PREFIXES = ("127.", "169.254.", FAKEIP_PREFIX, "198.18.", "198.19."
 L2_PROBE_S = 60.0
 L2_WARN_DEDUP_S = 3600.0
 
-# 响应判定词表默认值：精确等于既有汕大/华为词典，汕大用户零改动。
+# 响应判定词表默认值：精确等于既有参考校/华为词典，参考校用户零改动。
 # 异校在 config.ini 的 [response] 段覆盖（逗号分隔），见 README「异校适配」。
 RESPONSE_DEFAULTS = {
     # 不含裸 "success"：英文门户的正向判定走 \bsuccess 正则（防 "unsuccessful"
@@ -497,7 +497,7 @@ RESPONSE_DEFAULTS = {
     "negative_marks": "未成功,不成功,失败,错误,error,fail",
     "transient_marks": "noauth,not taken,请求异常,空响应,timeout,timed out,无法判定",
     "freeze_marks": "冻结,freeze",
-    "hijack_marks": "ac_portal,pwdLogin,1.1.1.2",
+    "hijack_marks": "ac_portal,pwdLogin",
 }
 
 def _marks(cfg: dict | None, key: str) -> list[str]:
@@ -799,7 +799,7 @@ class Keeper:
         """门户 (host, ip)：校园 DNS 解析并缓存（按 host 失效）。
 
         解析失败返回 ip=""（多半不在校园网）——调用方据此跳过，绝不把凭据
-        发往任何猜测地址（2026-11-04 审查 P1-13：旧版 DNS 失败硬编码 1.1.1.2
+        发往任何猜测地址（2026-11-04 审查 P1-13：旧版 DNS 失败硬编码 10.0.0.1
         兜底，会把学号密码送往公网 Cloudflare）。
 
         net_lock（trouble-maker P1-3）：tick 线程、Desk 取数线程、面板改
@@ -829,8 +829,8 @@ class Keeper:
     def probe_online(self) -> bool:
         """第一层：公网探测（物理栈钉 IP）。
 
-        判据（2026-11-04 评估 P-1 修订，汕大实测 + 华为 AC 公开行为）：
-        - 3xx 跳 1.1.1.2 / reset / 超时 → 掉线（劫持或不可达）
+        判据（2026-11-04 评估 P-1 修订，参考校实测 + 华为 AC 公开行为）：
+        - 3xx 跳 10.0.0.1 / reset / 超时 → 掉线（劫持或不可达）
         - 200 且响应体带门户指纹 → 掉线（华为 AC 的 200/JS 挑战形态，
           旧版"非 3xx 即在线"会把这类门户永远判在线=绿着断网，已封堵）
         - 其余 2xx/4xx → 在线（如 223.5.5.5 对未知路径回 404，
@@ -949,7 +949,7 @@ class Keeper:
 
         实测失败响应：{'success':false,'msg':'Task 'NOAUTH:*' not taken',...}
         判定结构固定（防误判护栏），异校只换词表：cfg 传 response.* 键覆盖，
-        不传则用 RESPONSE_DEFAULTS（汕大/华为行为完全不变）。
+        不传则用 RESPONSE_DEFAULTS（参考校/华为行为完全不变）。
         """
         t = (text or "").strip()
         if not t:
@@ -1019,8 +1019,8 @@ class Keeper:
 
         物理栈钉 IP 直连（2026-11-04 实测：userflux 按**源 IP** 识别会话，
         无需 cookie——TUN 下绑定源 session 的 DNS 会失败，故走裸 socket）。
-        已知局限（评估 P-6）："按源 IP 认会话"是汕大实测行为；依赖会话
-        cookie 的部署会拿到登录页→解析空表。查流量按汕大校准，非普适承诺。
+        已知局限（评估 P-6）："按源 IP 认会话"是参考校实测行为；依赖会话
+        cookie 的部署会拿到登录页→解析空表。查流量按参考校校准，非普适承诺。
         """
         host, ip = self._portal_target()
         if not ip:

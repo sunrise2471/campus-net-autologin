@@ -27,13 +27,13 @@
 | ✅ 首跑要查学校 DNS/服务器地址 | 连上校园网自动探测门户并填入；面板可改 14 项常用参数并即时生效（端点路径/词表等改 config.ini，需重启） |
 | ⚠️ 服务端踢人本身 | 无法阻止服务端踢你，但秒级自动恢复，体感即"无感" |
 | ⚠️ 出口 DPI 风控窗口 | 只观察告警，不干预（见「四层闸机」） |
-| ⚠️ 多设备上限 | 汕大无线一个账号可关联 4 个硬件地址；实测多设备会话相互独立（手机重登不影响电脑），超上限才互踢 |
+| ⚠️ 多设备上限 | 参考校无线一个账号可关联 4 个硬件地址；实测多设备会话相互独立（手机重登不影响电脑），超上限才互踢 |
 | ❌ 手机端 | v1 不做；见 FAQ 安卓思路 |
 | ❌ IPv6 掉线 / 前缀或出口故障 | **只保障 IPv4 认证会话，IPv6 由系统/路由器/代理管理**（全链路纯 IPv4；v6 故障重登救不了，见 FAQ） |
 
 ## 四层闸机模型（理解本产品边界的关键）
 
-校园网出口不是一道门，是四层闸机。实测（汕头大学，2026-11）：
+校园网出口不是一道门，是四层闸机。实测（参考校，2026-11）：
 
 ```
 L0 线路层  DHCP/IP 分配        —— 与认证无关，永远正常
@@ -113,12 +113,12 @@ user_agent = Mozilla/5.0 ...         # 部分门户校验 UA
 # extra_field = value
 
 [response]
-# 异校响应词表（可选，逗号分隔）。默认覆盖汕大实测形态；
+# 异校响应词表（可选，逗号分隔）。默认覆盖参考校实测形态；
 # 只换词典、判定结构不变。改完用 compat_check.py 验证，详见「异校适配」。
 # success_marks = 成功,登录成功,login_ok
 # negative_marks = 未成功,不成功,失败,错误,error,fail
 # transient_marks = noauth,not taken,请求异常,空响应,timeout,timed out,无法判定
-# hijack_marks = ac_portal,pwdLogin,1.1.1.2
+# hijack_marks = ac_portal,pwdLogin
 ```
 
 **配置文件位置**：`%LOCALAPPDATA%\campus-net-autologin\`（config.ini / keeper.log /
@@ -128,13 +128,13 @@ keeper.lock 都在这，与源码/exe 共用同一份）。改完 config.ini 需
 ## 适用范围与异校适配
 
 **本工具默认不绑定任何学校**：`server` 留空由向导自动探测或手填，`campus_dns`
-留空走系统 DNS。默认端点/表单/响应词表按 ac_portal 门户（汕头大学实测）
+留空走系统 DNS。默认端点/表单/响应词表按 ac_portal 门户（参考校实测）
 设定，异校差异全部通过 `config.ini` 调整，**无需改代码**。
 
 **边界先说清**（2026-11-04 公开抓包/开源脚本调研）：校园网门户是**多协议
 割裂**的市场——ac_portal / eportal（Dr.COM、锐捷等）/ 深澜 Srun 等族的
 端点、表单、登录流程互不兼容。本工具只自动化 **ac_portal 族的「朴素变体」**：
-明文密码、无 auth_tag（汕大实测可用）。带 auth_tag（一次性令牌）或密码加密
+明文密码、无 auth_tag（参考校实测可用）。带 auth_tag（一次性令牌）或密码加密
 的 ac_portal 变体、以及 eportal/Srun 等异协议族**不在范围**——流程级差异，
 改 config.ini 无法适配。另外一条价值边界：**本工具只在掉线时起作用**——
 计费系统普遍设有空闲超时（如 2 小时无流量自动断）、时长上限（如心跳到期）、
@@ -180,14 +180,14 @@ python compat_check.py --detect <登录页样本>      # 文本或 --file page.h
    覆盖词表后重跑，直到判对。
 
 > 判定结构（标准 JSON / 伪 JSON / 长短响应分治 / 防误判锚定）是刻意保留的
-> 护栏，不参数化；异校只需换词表。汕头大学用户无需任何 `[response]` 配置。
-> 查流量按源 IP 认会话是汕大实测校准，异校可能返回空表——不影响重连本职。
+> 护栏，不参数化；异校只需换词表。参考校用户无需任何 `[response]` 配置。
+> 查流量按源 IP 认会话是参考校实测校准，异校可能返回空表——不影响重连本职。
 
 ### 实测名单（随社区报告更新；报告模板见 `.github/ISSUE_TEMPLATE/`）
 
 | 学校 | 门户地址 | --detect 结论 | 实测结果 | 来源 |
 |---|---|---|---|---|
-| 汕头大学 | a.stu.edu.cn | compatible | ✅ 长期日用 | 作者实测 |
+| 参考校 | portal.example.edu | compatible | ✅ 长期日用 | 作者实测 |
 | （等你的报告） | | | | |
 
 > `tests_tdd.py` 循环26 的模拟门户回归（三方言端到端 + 变体诚实失败）证明的是
@@ -197,7 +197,7 @@ python compat_check.py --detect <登录页样本>      # 文本或 --file page.h
 
 keeper 自身与代理软件**正交**（探测/登录走物理栈，见上）：
 
-- **TUN 模式**：物理栈直连不受 TUN 劫持；**坑**：IP 直连 `1.1.1.2` 会被代理到真
+- **TUN 模式**：物理栈直连不受 TUN 劫持；**坑**：IP 直连 10.0.0.1 会被代理到真
   Cloudflare——本工具全程用域名 + 校园 DNS 解析，不踩此坑
 - **系统代理模式**：`trust_env=False`，不受影响
 - **游戏加速器（UU/雷神等）**：闭源黑盒无接口；3 秒断网窗口通常吃不掉加速器心跳
@@ -255,10 +255,6 @@ POST（抓包一次即可）；iOS 快捷指令无法在连 WiFi 时自动触发
 - 不绕过任何计费/策略限制，仅自动化你本人账号的正常登录动作
 - 单实例锁：重复启动会自动退出，防双开互踢
 
-## 致谢
-
-- [STUnet_connect](https://github.com/xuzhihaoup/STUnet_connect) —— 汕大接口早期验证参考
-
 ## License
 
 MIT
@@ -268,7 +264,7 @@ MIT
 ## English
 
 **campus-net-autologin** keeps you online on `ac_portal`-based campus networks
-(Huawei-style portals, e.g. Shantou University). It probes every 3 seconds over
+(ac_portal-based portals). It probes every 3 seconds over
 the **physical network stack** (immune to Clash/TUN DNS hijacking),
 re-authenticates automatically within seconds after a drop, and observes
 egress DPI policy windows without interfering. Passwords live in the Windows
