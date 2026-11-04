@@ -80,13 +80,15 @@ class FluxWindow(tk.Toplevel):
 
 
 class LogWindow(tk.Toplevel):
-    """日志窗：末尾若干行 + 定时自动刷新 + 按级别着色。
+    """日志窗：末尾若干行 + 定时自动刷新 + 按级别着色 + 智能跟随。
 
     版式（简洁仪表，与面板同调色）：
-    - 顶栏（固定左）：按钮 [刷新][用记事本打开][自动跟随] + 右侧文件路径
+    - 顶栏（固定左）：按钮 [刷新][用记事本打开] + 右侧文件名
       （工具条独立一行，不随文本宽度挤压）
     - 正文：wrap="word" 换行，所见即所得，窗口内不会被推出可视区
     - 行首 INFO/WARNING/ERROR 着色，扫一眼可定位异常
+    - 智能跟随（同 tail -f 体验）：停在底部才跟随最新；往上翻历史
+      不被拽回，翻回底部自动恢复——无需任何开关
     """
 
     def __init__(self, master, path: Path) -> None:
@@ -110,12 +112,6 @@ class LogWindow(tk.Toplevel):
                   activeforeground=FG, relief="flat", bd=0,
                   highlightthickness=1, highlightbackground=PANEL_EDGE,
                   cursor="hand2", pady=4).pack(side="left", padx=(0, 6))
-        self._follow = tk.BooleanVar(master=self, value=True)
-        tk.Checkbutton(bar, text="自动跟随", variable=self._follow,
-                       font=DISPLAY, bg=BG, fg=FG, activebackground=BG,
-                       activeforeground=FG, selectcolor=PANEL,
-                       relief="flat", highlightthickness=0).pack(
-                           side="left", padx=(0, 6))
         tk.Label(bar, text=self.path.name, font=DISPLAY_SMALL, bg=BG,
                  fg=FG_DIM, anchor="e").pack(side="right", padx=(6, 14))
 
@@ -145,8 +141,17 @@ class LogWindow(tk.Toplevel):
         self.refresh()
         self._schedule()
 
+    def _at_bottom(self) -> bool:
+        """视图是否停在底部（含空内容；分数比较留 1% 容差防抖动）。"""
+        try:
+            lo, hi = self._text.yview()
+        except tk.TclError:
+            return True
+        return hi >= 0.99 or (lo == 0.0 and hi == 1.0)
+
     def refresh(self) -> None:
-        """重新读日志尾部、按级别着色；自动跟随开时才滚到最新。"""
+        """重新读日志尾部、按级别着色；仅当用户本就停在底部时跟随到最新。"""
+        follow = self._at_bottom()
         lines = tail_lines(self.path)
         body = "\n".join(lines)
         self._text.configure(state="normal")
@@ -161,15 +166,11 @@ class LogWindow(tk.Toplevel):
         else:
             self._text.insert("1.0", "（日志为空或尚未生成）")
         self._text.configure(state="disabled")
-        if self._follow.get():
+        if follow:
             self._text.see("end")
 
     def content(self) -> str:
         return self._text.get("1.0", "end-1c")
-
-    def toggle_wrap_ok(self) -> bool:
-        """调试用：当前 wrap 是否为 word（窗口内不会横向溢出）。"""
-        return self._text.cget("wrap") == "word"
 
     def _open_in_editor(self) -> None:
         """兜底：仍允许用系统默认程序打开（用户习惯 + 排障时看原始文件）。"""

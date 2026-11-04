@@ -378,6 +378,50 @@ def t10_desk_log_window_shows_tail():
         desk.stop()
 
 
+def t10_log_window_smart_follow():
+    """智能跟随：用户往上翻历史时，自动刷新不把他拽回底部；回到底部恢复跟随。"""
+    import tempfile
+    import tkinter as tk
+    from shell.windows import LogWindow
+
+    tmp = Path(tempfile.mkdtemp()) / "keeper.log"
+    tmp.write_text("\n".join(f"line{i}" for i in range(300)), encoding="utf-8")
+    root = tk.Tk()
+    root.withdraw()
+    win = None
+    try:
+        win = LogWindow(root, tmp)
+        win.attributes("-alpha", 0.0)  # 映射获得真实几何但不闪现（withdrawn 无分配）
+        win.update()
+        # 定位到底部 = 跟随态
+        win._text.yview_moveto(1.0)
+        win.update()
+        assert win._at_bottom(), "视图移到底部应为跟随态"
+        # 用户翻到顶部（模拟滚轮上翻）
+        win._text.yview_moveto(0.0)
+        win.update()
+        # 追加新行并刷新：视图必须仍停在顶部，不被拽回
+        with tmp.open("a", encoding="utf-8") as fh:
+            fh.write("\nbrand_new_tail")
+        win.refresh()
+        win.update()
+        assert not win._at_bottom(), "翻历史期间刷新不应把用户拽回底部"
+        assert "brand_new_tail" in win.content(), "新行应已写入文本区"
+        # 用户自己回到底部 → 恢复跟随
+        win._text.yview_moveto(1.0)
+        win.update()
+        assert win._at_bottom(), "回到底部应恢复跟随"
+        with tmp.open("a", encoding="utf-8") as fh:
+            fh.write("\nanother_tail")
+        win.refresh()
+        win.update()
+        assert "another_tail" in win.content() and win._at_bottom()
+    finally:
+        if win is not None:
+            win.destroy()
+        root.destroy()
+
+
 def t10_desk_flux_failure_shows_error():
     """查流量抛异常 → 窗口里给出错误文案，不静默失败。"""
     from shell.desk import Desk
@@ -400,6 +444,7 @@ def t10_desk_flux_failure_shows_error():
 
 check("Desk 查流量→流量信息窗口", t10_desk_flux_shows_dialog_with_kernel_data)
 check("Desk 查看日志→日志窗（尾部）", t10_desk_log_window_shows_tail)
+check("日志窗智能跟随（翻历史不拽回）", t10_log_window_smart_follow)
 check("Desk 查流量失败→错误可见", t10_desk_flux_failure_shows_error)
 
 print("== 循环11：托盘动作与面板共用同一入口 ==")
