@@ -46,7 +46,6 @@ DEFAULTS = {
     "server": "https://a.stu.edu.cn",
     "username": "",
     "password": "",
-    "probe_url": "http://connect.rom.miui.com/generate_204",
     "probe_timeout": "3",
     "interval": "3",
     "reject_backoff": "600",

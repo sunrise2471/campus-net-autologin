@@ -102,5 +102,34 @@ def t3_tray_panel_optional():
 check("托盘六项菜单齐备", t3_tray_menu_items)
 check("面板回调可注入", t3_tray_panel_optional)
 
+print("== 循环4：README 与代码一致 ==")
+
+from keeper import DEFAULTS as _DEF
+
+
+def t4_readme_documents_every_config():
+    """DEFAULTS 里每个配置键都必须在 README 出现（文档不欠账）。"""
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    missing = [k for k in _DEF if k not in readme]
+    assert not missing, f"README 缺配置项说明: {missing}"
+
+
+def t4_readme_no_stale_config():
+    """已废除的 probe_url 不得残留在 README（防用户照旧文档配错）。"""
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    assert "probe_url =" not in readme, "README 仍推荐已废除的 probe_url 配置"
+
+
+def t4_readme_covers_new_architecture():
+    """核心新机制必须在 README：物理栈、L2 观察、keyring、自启。"""
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    for concept in ("物理栈", "L2", "keyring", "开机自启"):
+        assert concept in readme, f"README 缺机制说明: {concept}"
+
+
+check("README 覆盖全部配置项", t4_readme_documents_every_config)
+check("README 无过时配置", t4_readme_no_stale_config)
+check("README 覆盖新架构", t4_readme_covers_new_architecture)
+
 print(f"\n结果: PASS={len(PASS)} FAIL={len(FAIL)}")
 sys.exit(1 if FAIL else 0)

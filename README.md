@@ -5,69 +5,62 @@
 掉线后 ≤6 秒自动补登录，全程无感，彻底告别"填好账号密码还要手动点一次登录"。
 默认配置为汕头大学（`a.stu.edu.cn`），其他 ac_portal 学校改 `config.ini` 即用。
 
-> 🇬🇧 [English quick start](#english)
+> 🇬 [English quick start](#english)
 
 ---
 
 ## 为什么需要它
 
-使用校园网时最常见的三个烦：
+校园网最常见的三个烦：
 
 1. **偶尔掉线，要重开浏览器手动登录**——计费系统会话老化/设备互踢
 2. **买了流量包后必掉一次**——计费档案切换时服务端主动终止会话
 3. **挂着代理/加速器时掉线后应用瘫几分钟**——中间层缓存了死连接和旧状态
 
-本工具的答案：**把恢复时间压缩到秒级 + 恢复后主动唤醒代理内核**。
+本工具的答案：**把恢复时间压缩到秒级，且探测不被代理软件蒙蔽**。
 
 | 能解决 | 说明 |
 |---|---|
 | ✅ 掉线后手动重登 | 自动补发登录请求，不经过浏览器 |
 | ✅ 掉线了你不知道 | 后台 3 秒一探（可调 1~300 秒），托盘颜色随时可见状态 |
-| ✅ 代理/加速器慢恢复 | 恢复成功后自动通知 mihomo 内核清理 fake-ip 缓存与死连接 |
-| ⚠️ 服务端踢人本身 | 无法阻止服务端踢你，但 3 秒内自动恢复，体感即"无感" |
-| ⚠️ 4 设备 MAC 互踢 | 莫名其妙被踢时先去认证页查绑定设备，解绑闲置设备 |
-| ❌ 手机端 | v1 不做；README 给安卓思路指引 |
+| ✅ 代理软件（Clash/TUN）下探测失真 | 物理栈直连探测，见下文「物理栈原理」 |
+| ⚠️ 服务端踢人本身 | 无法阻止服务端踢你，但秒级自动恢复，体感即"无感" |
+| ⚠️ 出口 DPI 风控窗口 | 只观察告警，不干预（见「四层闸机」） |
+| ⚠️ 4 设备 MAC 互踢 | 被踢后秒恢复；源头治理需去认证页解绑闲置设备 |
+| ❌ 手机端 | v1 不做；见 FAQ 安卓思路 |
 
-✅/⚠️/❌ 表述均对应"服务端踢人无法从客户端阻止"这一物理事实，不承诺做不到的事。
+## 四层闸机模型（理解本产品边界的关键）
 
----
+校园网出口不是一道门，是四层闸机。实测（汕头大学，2026-11）：
 
-## 原理
-
-```mermaid
-sequenceDiagram
-    participant K as keeper(本工具)
-    participant A as 认证服务器(ac_portal)
-    participant C as Clash 内核(mihomo)
-    K->>A: 每 3 秒 GET generate_204
-    alt 探测通过
-        A-->>K: 204 在线(不动)
-    else 探测失败
-        K->>A: 确认认证服务器存活
-        K->>A: POST login.php 补登录
-        A-->>K: ret_code=0 成功
-        K->>C: flush fake-ip + 清理死连接
-    end
+```
+L0 线路层  DHCP/IP 分配        —— 与认证无关，永远正常
+L1 认证层  portal 会话          —— 本工具的本职：3 秒探测 + 秒级重登
+L2 策略层  出口 DPI/SNI 管控    —— 只观察告警，绝不干预（对抗 DPI 属违规）
+L3 应用层  CDN/服务自身         —— 与校园网无关
 ```
 
-**三层防误判**：公网探测失败 ≠ 掉线（可能是探测目标抖动），所以：
-1. 公网 204 探测失败 → 2. 确认认证服务器活着 → 3. 才发登录，登录响应再校验。
+**L2 实例**：曾观测到认证会话正常、账号状态正常，但 B站/百度等被出口设备按
+SNI 精准 RST、约 15 分钟后自动放行（多账号并发 + 注销重登触发风控）。此时
+L1 探测看到的是"在线"（探测锚点在白名单内），工具会记录 L2 受限告警但不做
+任何绕过——这是有意的边界：**工具解决"登录"，不解决"校方策略"**。
+遇到 L2 告警：等窗口过期，勿反复注销重登（那会延长风控）。
 
-登录被拒（**额度用尽/密码错误**）→ 解析服务端原因 → 退避 10 分钟，探测照跑不空转；
-早上免费时段结束需要重新认证时，同样自动处理。
+## 物理栈原理（本产品最核心的工程决策）
 
----
+Clash 系代理（FlClash/Clash Verge 等）的 TUN 模式会**接管系统路由与 DNS**：
+实测连校园网 DNS 都返回 fake-ip。朴素的 `requests` 探测经 TUN 出去，问的是
+代理节点——校园网真掉了它也不知道（本项目曾因此漏判一次时段切换）。
 
-## 适用范围自查
+解法：**探测与登录全部走物理网卡**——
 
-登录页满足以下任一特征即适用：
+1. 自动发现物理网卡 IPv4（排除 fake-ip 段/loopback/APIPA）
+2. socket 绑定该源地址（强制流量出物理栈，绕开 TUN）
+3. 域名先用**校园网 DNS**（内网段不被 TUN 劫持）解析成真实 IP，再钉 IP 连接
+   （TUN 下域名解析不可用，这是实测踩出来的）
 
-- 认证页 URL 含 `/ac_portal/`（华为系门户，汕头大学 `http://1.1.1.2` 或 `a.stu.edu.cn`）
-- 登录接口为 `{server}/ac_portal/login.php`，表单字段含 `opr=pwdLogin`
-
-不是这类门户（深澜/Dr.COM 等）？改 `config.ini` 的 `server`、必要时加 `[form]` 差异字段，协议不匹配的请另寻工具。
-
----
+判据：物理栈下公网探测返回非 302（含 404）= 包真实到达公网 = 已认证；
+被门户拦截（302/超时）= 掉线。
 
 ## 快速开始
 
@@ -75,96 +68,101 @@ sequenceDiagram
 
 ```bash
 pip install -r requirements.txt
-python keeper.py        # 首次运行引导填账号，生成 config.ini
+python app_main.py        # 首次运行引导填账号，生成 config.ini
 ```
 
 托盘图标：🟢 在线 / 🟠 掉线或认证服务器不可达 / 🔴 登录被拒（额度/密码）。
-右键菜单：**立即检测重连 / 查流量 / 打开认证页 / 查看日志 / 退出**。
+右键菜单：**立即检测重连 / 打开面板 / 查流量 / 打开认证页 / 查看日志 / 开机自启 / 退出**。
+"开机自启"勾选即用（schtasks，权限被组策略拒时自动落启动文件夹，无需管理员）。
 
-**开机自启（Windows）**：
-```bash
-schtasks /Create /TN "campus-net-autologin" /SC ONLOGON /TR "\"pythonw.exe路径\" \"keeper.py路径\"" /F
-```
-（把两个路径换成你的实际路径；`pythonw.exe` 无窗口运行）
-
-**开机自启（Linux）**：仓库提供 `keeper.service` 模板（见下文），或写入 crontab `@reboot`。
-
----
+**杀毒/SmartScreen 提示**：本项目纯源码发布，不打包 exe，一般不触发；若你自行
+PyInstaller 打包，未签名 exe 可能被报毒——属固有成本，见 FAQ。
 
 ## 配置说明（config.ini）
 
 ```ini
 [keeper]
-server = https://a.sample-edu.cn        # 认证服务器，汕大默认 https://a.stu.edu.cn
-username = 你的账号
-password = 你的密码
-probe_url = http://connect.rom.miui.com/generate_204
-probe_timeout = 3                        # 探测超时秒数（1~15）
-interval = 3                             # 探测周期秒数（钳制 1~300）
-reject_backoff = 600                     # 登录被拒（密码/额度类硬错误）退避秒数（60~86400）
-transient_backoff = 30                   # 瞬态错误（时段切换竞态等）短退避秒数（5~600）
-portal_down_wait = 30                    # 认证服务器不可达时等待秒数（5~600）
-ssl_verify = false                       # 自签证书门户保持 false
-bind_ip =                                # 高级：绑定物理网卡 IP（TUN 下勿用，实测反而失败）
-clash_api_url =                          # mihomo 外部控制器，如 http://127.0.0.1:9090
-clash_api_secret =                       # 外部控制器密钥（没设留空）
+server = https://a.stu.edu.cn        # 认证服务器（汕大默认）
+username = 你的账号                   # 首次运行引导填入；密码存系统凭据管理器
+password = <keyring>                 # 占位——真实密码在 Windows 凭据管理器
+probe_ips = 223.5.5.5,119.29.29.29   # L1 公网探测锚点（IP 直连，绕 DNS）
+campus_dns = 10.129.17.10            # 校园网 DNS（物理栈下解析门户 IP 用）
+probe_timeout = 3                    # 探测超时秒数（1~15）
+interval = 3                         # 探测周期秒数（钳制 1~300）
+reject_backoff = 600                 # 硬错误（密码/额度）退避秒数（60~86400）
+transient_backoff = 30               # 瞬态错误（时段切换竞态）短退避（5~600）
+portal_down_wait = 30                # 认证服务器不可达时等待秒数（5~600）
+ssl_verify = false                   # 自签证书门户保持 false
+bind_ip =                            # 高级：手动指定物理网卡 IP（默认自动发现）
+clash_api_url =                      # 可选：mihomo 外部控制器（仅本机 loopback）
+clash_api_secret =                   # 控制器密钥（没设留空）
+login_page = /ac_portal/default/pc.html?tabs=pwd
+user_agent = Mozilla/5.0 ...         # 部分门户校验 UA
 
 [form]
-# 各校表单差异字段（可选）。汕大无需此节。
+# 各校 ac_portal 表单差异字段（可选）。汕大无需此节。
 # extra_field = value
 ```
 
----
+**改完 config.ini 需重启生效**（配置只在启动时读取）。
+
+## 适用范围自查
+
+登录页满足以下任一特征即适用：
+
+- 认证页 URL 含 `/ac_portal/`（华为系门户，汕头大学 `http://a.stu.edu.cn` 或 `http://1.1.1.2`）
+- 登录接口为 `{server}/ac_portal/login.php`，表单字段含 `opr=pwdLogin`
+
+不是这类门户（深澜/Dr.COM 等）？改 `config.ini` 的 `server`、必要时加 `[form]`
+差异字段；协议不匹配的请另寻工具。
 
 ## 代理与加速器共存
 
-keeper 自身与代理软件**正交**（探测/登录走直连路径，已实测在 FlClash TUN 下正常）：
+keeper 自身与代理软件**正交**（探测/登录走物理栈，见上）：
 
-- **TUN 模式**：实测 `a.stu.edu.cn` 经 TUN DIRECT 规则可达；
-  **坑**：IP 直连 `1.1.1.2` 会被代理到真 Cloudflare——本工具全程用域名，不踩此坑
+- **TUN 模式**：物理栈直连不受 TUN 劫持；**坑**：IP 直连 `1.1.1.2` 会被代理到真
+  Cloudflare——本工具全程用域名 + 校园 DNS 解析，不踩此坑
 - **系统代理模式**：`trust_env=False`，不受影响
-- **Clash API 联动**：恢复成功后自动调 mihomo API 清理 fake-ip 缓存与死连接，
-  让代理侧应用秒级恢复（FlClash/Clash Verge/CFW 通用，配置 `clash_api_url` 即启用）
-- **游戏加速器（UU/雷神等）**：闭源黑盒无接口，无软件干预点；3 秒断网窗口通常吃不掉
-  加速器心跳周期，恢复快一个数量级；个别仍瘫的应用重开加速器即可（README 诚实边界）
-- **进阶**：bind_ip 逃生口与网络事件戳思路见 FAQ
-
----
+- **游戏加速器（UU/雷神等）**：闭源黑盒无接口；3 秒断网窗口通常吃不掉加速器心跳
+  周期，恢复快一个数量级；个别仍瘫的应用重开加速器即可（诚实边界）
+- **Clash API 联动（可选）**：配 `clash_api_url`（仅接受 `http://127.0.0.1[:port]`）
+  后，恢复成功时自动 flush fake-ip + 清死连接，代理侧应用秒级恢复。默认关——
+  多数用户不开外部控制器，不配即靠代理软件自身心跳恢复（通用主路径）
 
 ## 常见问题
 
 **Q：为什么是"3 秒"这么激进？**
-A：TCP 重传机制下，3~6 秒窗口内大部分在途连接能靠重传存活；游戏加速器的心跳周期
-（5~15 秒）吃不掉 3 秒窗口，掉线→恢复对加速器几乎无感。interval 钳制 1~300 秒防呆。
-掉线态每周期实发 2 个请求（204 探测 + 门户确认）；登录尝试独立节流
-（被拒退避 10 分钟 + "登录成功但探测仍失败"连续 3 次熔断），不会轰炸门户。
-
-**Q：改了 config.ini 怎么不生效？**
-A：配置只在启动时读取，改完需退出托盘重开。
+A：TCP 重传机制下，3~6 秒窗口内大部分在途连接能靠重传存活；加速器心跳（5~15 秒）
+吃不掉 3 秒窗口。interval 钳制 1~300 秒防呆。掉线态每周期实发 2 个请求
+（204 探测 + 门户确认）；登录尝试独立节流（被拒退避 + 连续 3 次熔断），不轰炸门户。
 
 **Q：莫名被踢？**
 A：学校限 4 个 MAC 地址绑定，去认证页自助服务解绑闲置设备；手机关随机 MAC。
 
 **Q：登录被拒（额度/余额类错误）后一直红点？**
-A：这是设计行为——退避 10 分钟避免空转；买好流量包后在托盘点"立即检测重连"。
+A：设计行为——退避 10 分钟避免空转；买好流量包后在托盘点"立即检测重连"。
 
-**Q：挂代理后脚本连不上认证服务器？**
-A：确认代理分流规则中校园网认证域名为 DIRECT（Clash 系默认"绕过大陆"一般已满足）；
-TUN 全局模式下需把认证域名/网段加入绕过规则。
+**Q：托盘显示在线，但很多网站打不开？**
+A：多半是 L2 出口策略风控（见四层闸机），不是认证掉了。日志会有 L2 告警。
+等 10~30 分钟窗口过期，**期间勿反复注销重登**（会延长风控）。
 
----
+**Q：等改完 config.ini 怎么不生效？**
+A：配置只在启动时读取，改完退出托盘重开。
+
+**Q：手机端？**
+A：v1 仅电脑。安卓思路：MacroDroid/Tasker 在"连上校园网 WiFi"触发器里重放登录
+POST（抓包一次即可）；iOS 快捷指令无法在连 WiFi 时自动触发，只能手动点。
 
 ## 安全说明
 
-- 账号密码**明文**存于本地 `config.ini`，请勿提交仓库或外传（已列入 .gitignore）
-- 不绕过任何计费限制，仅自动化你本人账号的正常登录动作
-- 开机自启如用任务计划程序，建议勾选"只在用户登录时运行"
-
----
+- 密码存 **Windows 凭据管理器**（keyring），config.ini 只留占位；异常环境自动
+  降级明文并日志告警。凭据不提交仓库（已 .gitignore）
+- 不绕过任何计费/策略限制，仅自动化你本人账号的正常登录动作
+- 单实例锁：重复启动会自动退出，防双开互踢
 
 ## 致谢
 
-- [STUnet_connect](https://github.com/xuzhihaoup/STUnet_connect) —— 汕大接口验证与协议参考
+- [STUnet_connect](https://github.com/xuzhihaoup/STUnet_connect) —— 汕大接口早期验证参考
 
 ## License
 
@@ -175,13 +173,15 @@ MIT
 ## English
 
 **campus-net-autologin** keeps you online on `ac_portal`-based campus networks
-(Huawei-style portals, e.g. Shantou University). It probes every 3 seconds,
-re-authenticates automatically within seconds after a drop, and notifies the
-mihomo (Clash) core to flush stale fake-ip/connections after recovery.
+(Huawei-style portals, e.g. Shantou University). It probes every 3 seconds over
+the **physical network stack** (immune to Clash/TUN DNS hijacking),
+re-authenticates automatically within seconds after a drop, and observes
+egress DPI policy windows without interfering. Passwords live in the Windows
+Credential Manager. Tray app with autostart toggle.
 
 ```bash
 pip install -r requirements.txt
-python keeper.py   # interactive first run, writes config.ini
+python app_main.py   # interactive first run, writes config.ini
 ```
 
 MIT License. Chinese documentation above is authoritative.
