@@ -2,7 +2,7 @@
 """内核/外壳接口契约（shell 先行开发的接缝）。
 
 外壳只依赖本文件定义的抽象；MockKernel 让外壳在无网络、无真内核的情况下
-开发与测试，最后换 RealKernel 接入。
+开发与测试，生产由 app_main.KeeperFacade 适配运行中的 Keeper。
 """
 from __future__ import annotations
 
@@ -28,7 +28,7 @@ STATE_COLORS = {
 
 
 class Kernel(Protocol):
-    """外壳眼中的内核。实现方：MockKernel（测试）/ RealKernel（接入 keeper）。"""
+    """外壳眼中的内核。实现方：MockKernel（测试）/ KeeperFacade（接入 keeper）。"""
 
     def snapshot(self) -> dict:
         """返回 {state, detail, interval, reject_remaining}。"""

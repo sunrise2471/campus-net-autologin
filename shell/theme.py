@@ -12,7 +12,6 @@ PANEL = "#1d2026"       # 面板
 PANEL_EDGE = "#2a2e36"
 FG = "#e8eaed"          # 主文字
 FG_DIM = "#8b919b"      # 次级文字
-ACCENT = "#e8eaed"
 MONO = ("Consolas", 11)  # 遥测数字
 DISPLAY = ("Microsoft YaHei UI", 10)
 DISPLAY_BOLD = ("Microsoft YaHei UI", 22, "bold")

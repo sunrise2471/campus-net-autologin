@@ -20,3 +20,6 @@ pyi.log
 
 # 验证截图（含本机内网 IP，不入库）
 shot_*.png
+
+# 构建产物日志
+build_exe.log

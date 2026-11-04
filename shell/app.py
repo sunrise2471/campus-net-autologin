@@ -6,28 +6,17 @@
 是设备指示灯：每一帧都在回答"系统正常吗"。
 
 驱动：Kernel 抽象（shell/kernel_api.py）。开发期用 MockKernel，
-接入期换 RealKernel，外壳代码零改动。
+生产由 app_main.KeeperFacade 适配运行中的 Keeper，外壳代码零改动。
 """
 from __future__ import annotations
 
-import sys
 import tkinter as tk
 from tkinter import messagebox, ttk
 
 from .kernel_api import STATE_COLORS, STATE_LABELS  # noqa: E402
 from .keeper_paths import LOG_FILE as keeper_log_path  # noqa: E402
-
-# ---- 工业仪表调色板（暗色默认，CSS 变量式集中定义） ----
-BG = "#14161a"          # 底色：近黑，带一点冷
-PANEL = "#1d2026"       # 面板
-PANEL_EDGE = "#2a2e36"
-FG = "#e8eaed"          # 主文字
-FG_DIM = "#8b919b"      # 次级文字
-ACCENT = "#e8eaed"
-MONO = ("Consolas", 11)  # 遥测数字
-DISPLAY = ("Microsoft YaHei UI", 10)
-DISPLAY_BOLD = ("Microsoft YaHei UI", 22, "bold")
-DISPLAY_SMALL = ("Microsoft YaHei UI", 9)
+from .theme import (BG, PANEL, PANEL_EDGE, FG, FG_DIM,  # noqa: E402
+                    MONO, DISPLAY, DISPLAY_BOLD, DISPLAY_SMALL)
 
 
 class Shell(tk.Tk):
@@ -52,8 +41,6 @@ class Shell(tk.Tk):
     # ---------------- 布局 ----------------
 
     def _build(self) -> None:
-        pad = {"padx": 20, "pady": (0, 0)}
-
         # 状态仪表（主视觉：色块 + 大字状态 + 细节行）
         self.card = tk.Frame(self, bg=PANEL, highlightbackground=PANEL_EDGE,
                              highlightthickness=1)
