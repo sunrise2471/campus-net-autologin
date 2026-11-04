@@ -88,7 +88,8 @@ class KeeperFacade:
         return detect_portal(probe_ips=str(self.k.cfg.get("probe_ips", "")),
                              bind_ip=self.k.bind_ip,
                              campus_dns=str(self.k.cfg.get("campus_dns", "")),
-                             login_page=str(self.k.cfg.get("login_page", "")))
+                             login_page=str(self.k.cfg.get("login_page", "")),
+                             probe_path=str(self.k.cfg.get("probe_path", "")))
 
     def save_credentials(self, username: str, password: str, server: str) -> None:
         k = self.k
@@ -150,7 +151,8 @@ class SetupFacade:
         cfg = load_config()
         return detect_portal(probe_ips=str(cfg.get("probe_ips", "")),
                              campus_dns=str(cfg.get("campus_dns", "")),
-                             login_page=str(cfg.get("login_page", "")))
+                             login_page=str(cfg.get("login_page", "")),
+                             probe_path=str(cfg.get("probe_path", "")))
 
     def save_credentials(self, username: str, password: str, server: str) -> None:
         stored = _store_password(username, password)

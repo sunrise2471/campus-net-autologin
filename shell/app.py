@@ -350,6 +350,13 @@ class Shell(tk.Tk):
         self._save_btn.config(state="normal", text="保存并立即测试")
         user, pwd, server = self._test_ctx
         wizard = getattr(self.kernel, "needs_setup", False)
+        if wizard and not pwd:
+            # 留空=不改 已存凭据的语义只对面板成立；首配空密码永远无法就绪，
+            # 会掉进"保存→未就绪→向导"静默循环（审查 P3-19），当场拒绝。
+            messagebox.showwarning(
+                "缺密码", "首次配置请填写密码。\n（密码留空=不改，仅适用于修改已保存的凭据）",
+                parent=self)
+            return
         if not ok:
             # P1-2：不在校园网/门户宕机时也要能先把凭据存好，
             # 联网后的重试交给常驻守护，不要让首配卡死在联网测试上。

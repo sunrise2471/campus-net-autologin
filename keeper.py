@@ -81,6 +81,7 @@ DEFAULTS = {
     "login_path": "/ac_portal/login.php",
     "flux_path": "/ac_portal/userflux",
     "probe_path": "/generate_204",
+    "probe_host": "connect.rom.miui.com",
     "campus_dns": "",
     "probe_ips": "223.5.5.5,119.29.29.29",
     "user_agent": ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -319,7 +320,8 @@ def _server_target(server: str) -> tuple[str, int]:
 
 
 def detect_portal(probe_ips: str = "", bind_ip: str = "", campus_dns: str = "",
-                  timeout: float = 4.0, login_page: str = "", _http=None) -> str:
+                  timeout: float = 4.0, login_page: str = "", probe_path: str = "",
+                  _http=None) -> str:
     """校园网免填探测：未认证时公网请求被门户 302 劫持，Location 自报门户地址。
 
     两道防线后才返回（凭据绝不在此链路发送，全程无凭据 GET）：
@@ -331,8 +333,9 @@ def detect_portal(probe_ips: str = "", bind_ip: str = "", campus_dns: str = "",
     _http = _http or _raw_http
     ips = [x.strip() for x in (probe_ips or DEFAULTS["probe_ips"]).split(",") if x.strip()]
     lp = (login_page or DEFAULTS["login_page"]).split("?")[0]
+    pp = probe_path or DEFAULTS["probe_path"]
     for ip in ips:
-        status, resp_headers, _ = _http(ip, ip, "/generate_204",
+        status, resp_headers, _ = _http(ip, ip, pp,
                                         bind_ip=bind_ip, timeout=timeout)
         if status not in (301, 302, 307, 308):
             continue  # 204/404 = 已认证真实到达公网；0 = 不可达
@@ -463,7 +466,8 @@ def parse_portal_location(headers: dict) -> str:
     try:
         import ipaddress
         ip = ipaddress.ip_address(host)
-        if ip.is_loopback or ip.is_link_local:
+        if ip.is_loopback or ip.is_link_local or ip.is_unspecified or ip.is_multicast:
+            # 0.0.0.0/组播段永远不是校园门户（审查 P2-4）
             return ""
     except ValueError:
         pass  # 域名形态（如 a.stu.edu.cn）：放行，由后续指纹验证把关
@@ -492,6 +496,7 @@ RESPONSE_DEFAULTS = {
     "success_marks": "成功,登录成功,login_ok",
     "negative_marks": "未成功,不成功,失败,错误,error,fail",
     "transient_marks": "noauth,not taken,请求异常,空响应,timeout,timed out,无法判定",
+    "freeze_marks": "冻结,freeze",
     "hijack_marks": "ac_portal,pwdLogin,1.1.1.2",
 }
 
@@ -701,6 +706,7 @@ class Keeper:
         self._portal_ip_at = 0.0
         self._portal_port = 0    # 带端口门户的连接端口（_server_target 解析，P1-3）
         self._bind_retry_at = 0.0   # 上次物理源重发现时刻（portal_down 节流，P2-8）
+        self._frozen_until = 0.0    # 门户限频冻结闸门（probe 恢复不清除，风暴封堵）
         self.extra_wait = 0.0
         self.state = "starting"
         self.state_detail = ""
@@ -785,8 +791,9 @@ class Keeper:
         return str(self.cfg.get("ssl_verify", "false")).lower() == "true"
 
     def _use_tls(self) -> bool:
-        """按 server scheme 决定端口/TLS（审查 P2-28：http-only 门户不能强打 443）。"""
-        return not self.cfg["server"].startswith("http://")
+        """按 server scheme 决定端口/TLS（审查 P2-28：http-only 门户不能强打 443；
+        scheme 大小写不敏感——HTTP:// 曾被误判走 TLS）。"""
+        return not str(self.cfg["server"]).strip().lower().startswith("http://")
 
     def _portal_target(self) -> tuple[str, str]:
         """门户 (host, ip)：校园 DNS 解析并缓存（按 host 失效）。
@@ -836,7 +843,8 @@ class Keeper:
             # 空锚点守卫（trouble-maker P2-18）：probe_ips 被清空会永远判离线
             # → 每 tick 登录直到熔断；回落默认锚点
             status, body = physical_http(ip, ip, self.cfg["probe_path"],
-                                         headers={"Host": "connect.rom.miui.com"},
+                                         headers={"Host": str(self.cfg.get("probe_host", "")
+                                                             or "connect.rom.miui.com")},
                                          bind_ip=self.bind_ip,
                                          timeout=self.probe_timeout)
             if status in (0, 301, 302, 307, 308):
@@ -926,7 +934,7 @@ class Keeper:
                    "Referer": server + cfg["login_page"]}
         status, text = physical_http(host, ip, cfg["login_path"], method="POST",
                                      body=form, headers=headers, bind_ip=bind_ip,
-                                     use_tls=not server.startswith("http://"),
+                                     use_tls=not server.strip().lower().startswith("http://"),
                                      verify=str(cfg.get("ssl_verify", "false")).lower() == "true",
                                      timeout=float(cfg.get("login_timeout", "0") or 0)
                                      or max(6.0, 2 * float(cfg.get("probe_timeout", "3"))),
@@ -1136,7 +1144,7 @@ class Keeper:
                         self._portal_ip = ""   # 换源后重解析门户
                         self._portal_ip_at = 0.0
             return
-        if time.monotonic() < self.reject_until:
+        if time.monotonic() < max(self.reject_until, self._frozen_until):
             # 退避期间保留被拒原因（trouble-maker P1-8：detail 默认 "" 会把
             # "密码错误/额度用尽"覆写消失，用户错过唯一一次原因展示）
             self.set_state("rejected", self.state_detail)
@@ -1178,7 +1186,25 @@ class Keeper:
             self.transient_streak = 0
             wait = self.reject_backoff
         self.reject_until = time.monotonic() + wait
+        # 冻结风暴封堵（2026-11-05 日志实证）：门户限频冻结（如「冻结剩余60s」）
+        # 期间锚点抖动判在线 → reject_until 被清零 → 立刻重登 → 更深冻结。
+        # 冻结闸门独立于退避，probe 恢复不清除它；剩余秒数可从消息解析。
+        if any(w in msg.lower() for w in (x.lower() for x in _marks(self.cfg, "freeze_marks"))):
+            m = re.search(r"剩余\s*(\d+)\s*s", msg)
+            frozen_wait = max(self.reject_backoff, (int(m.group(1)) + 15) if m else 0)
+            self._frozen_until = time.monotonic() + frozen_wait
+            self.log.warning("账号被门户限频冻结 %s 秒，冻结闸门生效（锚点抖动不再触发重登）",
+                             int(frozen_wait))
         safe = self._redact(msg)
+        user = str(self.cfg.get("username", "") or "")
+        if user and len(user) >= 5 and user in safe:
+            # 长账号（学号形态）全局替换：门户在 msg 里直接回显账号（2026-11-05
+            # 日志实证「用户xxx被冻结」），不只 userName= 表单格式
+            safe = safe.replace(user, "***")
+        elif user:
+            # 短账号不做全局子串替换（"u" 会把 auth/required 全打码），只盖
+            # 「用户<账号>」回显形态
+            safe = re.sub(rf"用户\s*{re.escape(user)}", "用户***", safe)
         detail = safe
         if "无法判定" in msg:
             # 失败现场自诊断：响应判不了多半是方言/协议不兼容（2026-11-04 协议族

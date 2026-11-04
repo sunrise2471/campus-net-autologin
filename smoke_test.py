@@ -54,6 +54,7 @@ k2.interval = 3.0; k2.probe_timeout = 3.0
 k2.reject_backoff = 600.0; k2.portal_down_wait = 30.0
 k2.transient_backoff = 30.0
 k2.reject_until = 0.0; k2.suspect = 0; k2.transient_streak = 0; k2.extra_wait = 0.0
+k2._frozen_until = 0.0   # 门户限频冻结闸门（__new__ 手工装配须同步，2026-11-05）
 k2.portal_alive = lambda: True
 k2.probe_online = lambda: False
 login_calls = []
@@ -75,6 +76,7 @@ k3.state = "starting"; k3.state_detail = ""; k3.on_state = None; k3.state_listen
 k3.interval = 3.0; k3.probe_timeout = 3.0
 k3.reject_backoff = 600.0; k3.transient_backoff = 30.0; k3.portal_down_wait = 30.0
 k3.reject_until = 0.0; k3.suspect = 0; k3.transient_streak = 0; k3.extra_wait = 0.0
+k3._frozen_until = 0.0   # 同上：__new__ 手工装配须同步
 k3.probe_online = lambda: False
 k3.portal_alive = lambda: True
 k3.do_login = lambda: (False, "Task 'NOAUTH:*' not taken")

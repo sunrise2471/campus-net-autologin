@@ -2074,6 +2074,130 @@ check("非法数值配置不崩", t27_bad_numeric_config_survives)
 check("明文降级不被占位覆盖", t27_plaintext_degradation_preserved)
 check("save_config 段隔离根修", t27_save_config_never_writes_response_keys)
 
+print("== 循环28：发布前打磨（脱敏 / 冻结风暴 / 一致性）==")
+
+
+def t28_redact_masks_username_echo():
+    """门户在拒绝消息里直接回显账号（「用户xxx被冻结」，2026-11-05 日志实证）
+    → 日志与托盘状态必须脱敏，不能只盖 userName= 表单格式。"""
+    import keeper as _k
+    k = _k.Keeper(_cfg(username="u20231101"))
+    k.handle_rejection("用户u20231101被冻结，冻结剩余60s")
+    detail = k.state_detail or ""
+    assert "u20231101" not in detail, f"账号明文泄漏进状态/日志：{detail!r}"
+    assert "***" in detail, detail
+
+
+def t28_freeze_gate_survives_probe_reset():
+    """冻结期内的锚点抖动判「在线」会把 reject_until 清零——这正是 00:00 风暴
+    的根因。冻结闸门必须独立于退避，在 probe 恢复后依然拦住立即重登。"""
+    import time as _t
+    import keeper as _k
+    k = _k.Keeper(_cfg(username="u1"))
+    k.handle_rejection("用户u1被冻结，冻结剩余60s")
+    assert k._frozen_until > _t.monotonic() + 50, "冻结消息应触发独立闸门"
+    k.probe_online = lambda: True          # 锚点抖动误判在线
+    k.tick()
+    assert k.state == "online" and k.reject_until == 0.0, "probe 恢复仍清退避（原语义）"
+    calls = []
+    k.probe_online = lambda: False         # 再抖动判离线
+    k.portal_alive = lambda: True
+    k.do_login = lambda: calls.append(1) or (True, "")
+    k.tick()
+    assert not calls, "冻结期内不得发登录请求（风暴根因封堵）"
+
+
+def t28_probe_host_configurable():
+    """探测 Host 头可配（默认 connect.rom.miui.com），自定义锚点按需改。"""
+    import keeper as _k
+    seen = {}
+    old = _k.physical_http
+    try:
+        def fake(host, ip, path, **kw):
+            seen["host"] = (kw.get("headers") or {}).get("Host", "")
+            return 404, ""
+        _k.physical_http = fake
+        k = _k.Keeper(_cfg(probe_host="captive.example.edu"))
+        k.probe_online()
+        assert seen["host"] == "captive.example.edu", seen
+    finally:
+        _k.physical_http = old
+
+
+def t28_detect_portal_consumes_probe_path():
+    """自动探测消费可配 probe_path（端点可配的全链路一致性）。"""
+    from keeper import detect_portal
+    seen = []
+    def fake(host, ip, path, **kw):
+        seen.append(path)
+        return 204, {}, ""
+    detect_portal(probe_ips="198.51.100.7", probe_path="/custom_204", _http=fake)
+    assert seen == ["/custom_204"], seen
+
+
+def t28_portal_location_rejects_unspecified_multicast():
+    """Location 指向 0.0.0.0 / 组播段 → 拒绝（私有段门户仍放行）。"""
+    from keeper import parse_portal_location as P
+    assert P({"Location": "http://0.0.0.0/ac_portal/pc.html"}) == ""
+    assert P({"Location": "http://224.0.0.1/ac_portal/pc.html"}) == ""
+    assert P({"Location": "http://192.168.1.1/ac_portal/pc.html"}) == "http://192.168.1.1"
+
+
+def t28_wizard_rejects_empty_password():
+    """首配向导空密码保存 = 永远无法就绪 → 当场拒绝，不进静默循环。"""
+    import tkinter as tk
+    from unittest.mock import patch
+    from shell.app import Shell
+    warnings = []
+    saved = []
+
+    class K:
+        needs_setup = True
+        def snapshot(self):
+            return {"state": "starting", "detail": "", "interval": 3, "reject_remaining": 0}
+        def fetch_flux(self): return {}
+        def force_reconnect(self): ...
+        def on_change(self, cb): ...
+        def save_credentials(self, *a): saved.append(a)
+        def test_credentials(self, *a): return True, "ok"
+        def detect_portal(self): return ""
+        def get_settings(self): return {}
+        def save_settings(self, v): ...
+
+    try:
+        win = Shell(K())
+    except tk.TclError:
+        raise _Skip("无桌面会话，UI 用例不适用")
+    try:
+        win._test_ctx = ("u", "", "https://portal.example.edu")
+        with patch("shell.app.messagebox.showwarning",
+                   side_effect=lambda t, m, **kw: warnings.append(m)), \
+             patch("shell.app.messagebox.showinfo"):
+            win._finish_save_test(True, "ok")
+        assert not saved, "向导空密码不得落地"
+        assert warnings, "应当场提示缺密码"
+    finally:
+        try:
+            win.destroy()
+        except tk.TclError:
+            pass
+
+
+def t28_use_tls_case_insensitive():
+    """server scheme 大写（HTTP://）不得被误判走 TLS 443。"""
+    import keeper as _k
+    k = _k.Keeper(_cfg(server="HTTP://p.example.edu"))
+    assert k._use_tls() is False, k._use_tls()
+
+
+check("日志脱敏覆盖账号回显", t28_redact_masks_username_echo)
+check("冻结闸门独立于退避", t28_freeze_gate_survives_probe_reset)
+check("探测 Host 可配", t28_probe_host_configurable)
+check("自动探测消费 probe_path", t28_detect_portal_consumes_probe_path)
+check("Location 拒未指定/组播段", t28_portal_location_rejects_unspecified_multicast)
+check("向导空密码当场拒绝", t28_wizard_rejects_empty_password)
+check("scheme 大小写不敏感", t28_use_tls_case_insensitive)
+
 print(f"\n结果: PASS={len(PASS)} FAIL={len(FAIL)} SKIP={len(SKIP)}"
       + ("（真实门户项未启用）" if not LIVE and SKIP else ""))
 sys.exit(1 if FAIL else 0)
