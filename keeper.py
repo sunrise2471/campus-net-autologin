@@ -637,6 +637,15 @@ class Keeper:
 
 # ---------------- 托盘 ----------------
 
+def _autostart_is_enabled() -> bool:
+    """菜单勾选状态查询（autostart 模块缺失时视为未启用）。"""
+    try:
+        import autostart
+        return autostart.is_enabled()
+    except Exception:  # noqa: BLE001
+        return False
+
+
 TRAY_COLORS = {
     "online": (76, 175, 80),
     "offline": (255, 152, 0),
@@ -661,25 +670,31 @@ def _make_icon(rgb):
 
 
 class Tray:
-    """系统托盘：状态颜色 + 五项菜单。pystray/Pillow 缺失时自动降级纯后台。"""
+    """系统托盘：状态颜色 + 六项菜单。pystray/Pillow 缺失时自动降级纯后台。"""
 
-    def __init__(self, keeper: Keeper) -> None:
+    def __init__(self, keeper: Keeper, on_open_panel=None) -> None:
         import pystray
 
         self.keeper = keeper
         keeper.on_state = self.refresh
         self.icons = {k: _make_icon(v) for k, v in TRAY_COLORS.items()}
+        items = [pystray.MenuItem("立即检测重连", self.on_force, default=True)]
+        if on_open_panel is not None:
+            items.append(pystray.MenuItem(
+                "打开面板", lambda ic, it: on_open_panel()))
+        items += [
+            pystray.MenuItem("查流量", self.on_flux),
+            pystray.MenuItem("打开认证页", self.on_portal),
+            pystray.MenuItem("查看日志", self.on_log),
+            pystray.MenuItem("开机自启", self.on_autostart,
+                             checked=lambda item: _autostart_is_enabled()),
+            pystray.MenuItem("退出", self.on_exit),
+        ]
         self.icon = pystray.Icon(
             "campus-net-autologin",
             self.icons.get(keeper.state) or _make_icon((158, 158, 158)),
             "campus-net-autologin",
-            menu=pystray.Menu(
-                pystray.MenuItem("立即检测重连", self.on_force, default=True),
-                pystray.MenuItem("查流量", self.on_flux),
-                pystray.MenuItem("打开认证页", self.on_portal),
-                pystray.MenuItem("查看日志", self.on_log),
-                pystray.MenuItem("退出", self.on_exit),
-            ),
+            menu=pystray.Menu(*items),
         )
 
     def refresh(self) -> None:
@@ -721,6 +736,24 @@ class Tray:
         except OSError as exc:
             self.keeper.log.warning("无法打开日志: %s", exc)
 
+    def on_autostart(self, icon, item) -> None:
+        """开机自启开关：schtasks 优先，权限被拒时自动落启动文件夹（实测路径）。"""
+        try:
+            import autostart
+        except ImportError:
+            self.keeper.log.warning("autostart 模块不可用")
+            return
+        if autostart.is_enabled():
+            autostart.unregister()
+            self.keeper.log.info("开机自启：已关闭")
+        else:
+            ok = autostart.register()
+            self.keeper.log.info("开机自启：%s", "已开启" if ok else "开启失败（查看日志）")
+        try:
+            icon.update_menu()
+        except Exception:  # noqa: BLE001
+            pass
+
     def on_exit(self, icon, item) -> None:
         self.keeper.stop_evt.set()
         self.keeper.force_evt.set()
@@ -748,30 +781,9 @@ def acquire_single_instance() -> bool:
 
 
 def main() -> None:
-    setup_logging()
-    log = logging.getLogger("keeper")
-    if not acquire_single_instance():
-        log.error("已有 keeper 实例在运行（keeper.lock），退出")
-        return
-    cfg = load_config()
-    cfg = ensure_config(cfg)
-    if not cfg:
-        return
-    keeper = Keeper(cfg)
-    try:
-        tray = Tray(keeper)
-    except Exception as exc:  # noqa: BLE001 缺 pystray/Pillow 时降级
-        log.info("托盘图标库不可用（%s），以纯后台模式运行", exc)
-        tray = None
-    if tray:
-        threading.Thread(target=keeper.run, daemon=True).start()
-        try:
-            tray.icon.run(setup=lambda ic: setattr(ic, "visible", True))
-        except Exception as exc:  # noqa: BLE001 无桌面会话（RDP 断开/服务化）时降级
-            log.warning("托盘运行失败（%s），转纯后台模式继续守护", exc)
-            keeper.run()  # 此时 keeper 线程仍在跑；阻塞直至 stop
-    else:
-        keeper.run()
+    """兼容旧入口：委托到 app_main（唯一启动入口）。"""
+    import app_main
+    app_main.main()
 
 
 if __name__ == "__main__":
