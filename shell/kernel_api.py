@@ -18,12 +18,12 @@ STATE_LABELS = {
 }
 
 STATE_COLORS = {
-    # 与托盘 TRAY_COLORS 一致；外壳配色在 UI 层映射
-    "online": "#4CAF50",
-    "offline": "#FF9800",
-    "portal_down": "#FF9800",
-    "rejected": "#F44336",
-    "starting": "#9E9E9E",
+    # 与托盘 TRAY_COLORS 同源降饱和（石墨世界里的语义色，Material 默认太霓虹）
+    "online": "#4f9d63",
+    "offline": "#d1913f",
+    "portal_down": "#d1913f",
+    "rejected": "#d05f52",
+    "starting": "#8b919b",
 }
 
 

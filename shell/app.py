@@ -17,8 +17,8 @@ from tkinter import messagebox, ttk
 
 from .kernel_api import STATE_COLORS, STATE_LABELS  # noqa: E402
 from .keeper_paths import LOG_FILE  # noqa: E402
-from .theme import (BG, PANEL, PANEL_EDGE, FG, FG_DIM,  # noqa: E402
-                    MONO, DISPLAY, DISPLAY_BOLD, DISPLAY_SMALL, apply_dark_ttk)
+from .theme import (BG, PANEL, PANEL_EDGE, FG, FG_DIM, MONO, DISPLAY,  # noqa: E402
+                    DISPLAY_BOLD, DISPLAY_SMALL, apply_dark_ttk, lamp_photo)
 
 
 class Shell(tk.Tk):
@@ -33,6 +33,8 @@ class Shell(tk.Tk):
         self.title("campus-net-autologin")
         self.configure(bg=BG)
         apply_dark_ttk(self)
+        self._icon = lamp_photo(master=self)  # 任务栏挂状态灯（显式绑根，见 theme 注释）
+        self.iconphoto(True, self._icon)
         self.geometry("420x680")  # 含网络设置区；向导模式隐藏仪表后仍自适应
         self.resizable(False, True)
         self.attributes("-topmost", False)
@@ -153,7 +155,7 @@ class Shell(tk.Tk):
         self._load_settings()
 
         # 底部：透明度声明行
-        tk.Label(self, text="仅自动化本人账号登录 · 不绕过任何计费限制",
+        tk.Label(self, text="只自动登录本人账号，不绕过任何计费限制",
                  font=DISPLAY_SMALL, bg=BG, fg=FG_DIM).pack(side="bottom", pady=8)
 
     def _labeled(self, parent, text, attr, row, show=None):
@@ -168,17 +170,15 @@ class Shell(tk.Tk):
                       bg=PANEL, fg=FG, activebackground=PANEL_EDGE,
                       activeforeground=FG, relief="flat", bd=0,
                       highlightthickness=1, highlightbackground=PANEL_EDGE,
-                      cursor="hand2", pady=5)
+                      cursor="hand2", pady=4)
         return b
 
     # ---------------- 首配向导（T1 流失点） ----------------
 
     def _enter_wizard(self):
         self._banner = tk.Label(
-            self, text="首次配置：只需填账号和密码，服务器会自动探测；\n"
-                       "探测不回来点\"自动检测\"重试，或手动填写。",
-            font=DISPLAY, bg="#7a4f01", fg="#ffe9c2", anchor="w", padx=14, pady=8,
-            justify="left")
+            self, text="首次配置：填账号和密码即可，服务器自动探测",
+            font=DISPLAY, bg="#5c410d", fg="#ffe9c2", anchor="w", padx=14, pady=8)
         self._banner.pack(fill="x", padx=20, pady=(20, 0), before=self.btns)
         self.card.pack_forget()          # 向导期隐藏状态仪表（还没有守护）
         self.telemetry.pack_forget()
@@ -203,10 +203,10 @@ class Shell(tk.Tk):
         if got:
             self.e_server.delete(0, "end")
             self.e_server.insert(0, got)
-            self._detect_hint.config(text=f"已探测到门户：{got}", fg="#7dc98f")
+            self._detect_hint.config(text=f"已探测到门户：{got}", fg="#63b073")
         else:
             self._detect_hint.config(
-                text="没探测到（可能已登录或不在校园网），请手动填写", fg="#e8c24a")
+                text="没探测到（可能已登录或不在校园网），请手动填写", fg="#d1a54a")
 
     def _toggle_adv(self):
         if self._adv_win.winfo_viewable():
@@ -293,7 +293,7 @@ class Shell(tk.Tk):
         detail = snap.get("detail") or ""
         remain = snap.get("reject_remaining") or 0
         if remain:
-            detail = f"{detail} · {int(remain)}s 后重试" if detail else f"{int(remain)}s 后重试"
+            detail = f"{detail}，{int(remain)} 秒后重试" if detail else f"{int(remain)} 秒后重试"
         self.detail_text.config(text=detail)
         self.telemetry.config(text=f"PROBE_INTERVAL {snap['interval']}s")
 

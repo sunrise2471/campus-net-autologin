@@ -48,10 +48,10 @@ class FluxWindow(tk.Toplevel):
         self._ready = False
         self._text = tk.Text(self, bg=PANEL, fg=FG, font=DISPLAY,
                              relief="flat", wrap="word", height=9)
-        self._text.pack(fill="both", expand=True, padx=14, pady=14)
+        self._text.pack(fill="both", expand=True, padx=16, pady=16)
         self._hint = tk.Label(self, text="查询中…", font=DISPLAY_SMALL,
                               bg=BG, fg=FG_DIM)
-        self._hint.pack(side="bottom", pady=(0, 10))
+        self._hint.pack(side="bottom", pady=(0, 8))
 
     def set_result(self, data: dict) -> None:
         """填充结果并进入就绪态。"""
@@ -94,7 +94,7 @@ class LogWindow(tk.Toplevel):
     def __init__(self, master, path: Path) -> None:
         super().__init__(master)
         self.path = Path(path)
-        self.title(f"日志 · {self.path.name}")
+        self.title("运行日志")
         self.configure(bg=BG)
         self.geometry("760x460")
         self.minsize(420, 260)
@@ -106,14 +106,14 @@ class LogWindow(tk.Toplevel):
                   bg=PANEL, fg=FG, activebackground=PANEL_EDGE,
                   activeforeground=FG, relief="flat", bd=0,
                   highlightthickness=1, highlightbackground=PANEL_EDGE,
-                  cursor="hand2", pady=4).pack(side="left", padx=(14, 6))
+                  cursor="hand2", pady=4).pack(side="left", padx=(16, 8))
         tk.Button(bar, text="用记事本打开", command=self._open_in_editor,
                   font=DISPLAY, bg=PANEL, fg=FG, activebackground=PANEL_EDGE,
                   activeforeground=FG, relief="flat", bd=0,
                   highlightthickness=1, highlightbackground=PANEL_EDGE,
-                  cursor="hand2", pady=4).pack(side="left", padx=(0, 6))
+                  cursor="hand2", pady=4).pack(side="left", padx=(0, 8))
         tk.Label(bar, text=self.path.name, font=DISPLAY_SMALL, bg=BG,
-                 fg=FG_DIM, anchor="e").pack(side="right", padx=(6, 14))
+                 fg=FG_DIM, anchor="e").pack(side="right", padx=(8, 16))
 
         # 正文：自动换行（窗口窄也不会被顶出可视区）
         self._text = tk.Text(self, bg=PANEL, fg=FG, font=MONO,
@@ -122,7 +122,7 @@ class LogWindow(tk.Toplevel):
         self._text.configure(yscrollcommand=ybar.set)
         ybar.pack(side="right", fill="y")
         self._text.pack(side="left", fill="both", expand=True,
-                        padx=(14, 0), pady=(2, 12))
+                        padx=(16, 0), pady=(2, 12))
         self._style()
         self._after_id = None
         self.refresh()
@@ -137,9 +137,9 @@ class LogWindow(tk.Toplevel):
 
     def _style(self) -> None:
         """行首级别着色：WARNING 黄、ERROR 红（看一眼定位异常）。"""
-        self._text.tag_configure("warn", foreground="#e8c24a", lmargin1=0,
+        self._text.tag_configure("warn", foreground="#d1a54a", lmargin1=0,
                                  lmargin2=0)
-        self._text.tag_configure("error", foreground="#e06c6c")
+        self._text.tag_configure("error", foreground="#d05f52")
 
     def _schedule(self) -> None:
         self._after_id = self.after(LOG_REFRESH_MS, self._tick)
@@ -203,7 +203,7 @@ class LogWindow(tk.Toplevel):
         except OSError as exc:
             self._hint = tk.Label(self, text=f"无法打开：{exc}", font=DISPLAY_SMALL,
                                   bg=BG, fg=FG_DIM)
-            self._hint.pack(side="bottom", pady=(0, 10))
+            self._hint.pack(side="bottom", pady=(0, 8))
 
     def destroy(self) -> None:
         if self._after_id is not None:

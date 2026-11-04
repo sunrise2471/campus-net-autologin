@@ -161,9 +161,22 @@ def t4_readme_covers_new_architecture():
         assert concept in readme, f"README 缺机制说明: {concept}"
 
 
+def t4_tray_and_panel_colors_in_sync():
+    """托盘/面板状态色是跨内核-外壳手工成对常量——不一致就是 bug（去AI味
+    统一降饱和时立此守卫：改一边忘另一边，测试直接红）。"""
+    from keeper import TRAY_COLORS
+    from shell.kernel_api import STATE_COLORS
+    for state, rgb in TRAY_COLORS.items():
+        hexv = STATE_COLORS.get(state)
+        assert hexv is not None, f"面板缺状态色 {state}"
+        want = "#{:02x}{:02x}{:02x}".format(*rgb)
+        assert hexv.lower() == want.lower(), f"{state} 漂移：托盘 {want} vs 面板 {hexv}"
+
+
 check("README 覆盖全部配置项", t4_readme_documents_every_config)
 check("README 无过时配置", t4_readme_no_stale_config)
 check("README 覆盖新架构", t4_readme_covers_new_architecture)
+check("托盘/面板状态色同步", t4_tray_and_panel_colors_in_sync)
 
 print("== 循环5：首配向导行为 ==")
 import builtins

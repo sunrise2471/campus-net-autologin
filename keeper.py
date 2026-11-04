@@ -968,11 +968,13 @@ def _autostart_is_enabled() -> bool:
 
 
 TRAY_COLORS = {
-    "online": (76, 175, 80),
-    "offline": (255, 152, 0),
-    "portal_down": (255, 152, 0),
-    "rejected": (244, 67, 54),
-    "starting": (158, 158, 158),
+    # 与 shell.kernel_api.STATE_COLORS 同源（降饱和进石墨世界）；
+    # 跨内核/外壳的成对常量，漂移由 tests_tdd 循环4 拦截
+    "online": (79, 157, 99),
+    "offline": (209, 145, 63),
+    "portal_down": (209, 145, 63),
+    "rejected": (208, 95, 82),
+    "starting": (139, 145, 155),
 }
 
 

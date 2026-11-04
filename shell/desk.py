@@ -53,10 +53,12 @@ class Desk:
 
     def _run(self) -> None:
         import tkinter as tk
-        from .theme import apply_dark_ttk
+        from .theme import apply_dark_ttk, lamp_photo
         root = tk.Tk()
         root.withdraw()
         apply_dark_ttk(root)  # ttk 样式按根生效：不应用则日志窗滚动条是浅色原生条
+        self._icon = lamp_photo(master=root)  # 辅助窗统一状态灯（显式绑根，见 theme 注释）
+        root.iconphoto(True, self._icon)
         self._root = root
         root.after(POLL_MS, self._poll)
         self._ready.set()
