@@ -3,7 +3,7 @@
 **ac_portal 系校园网自动掉线检测与自动重连守护（Windows 托盘常驻）**
 
 掉线后秒级自动补登录（典型 ≤4 秒；最坏 ≈ interval + (锚点数+2)×探测超时 + 登录超时，默认配置约 18 秒），全程无感，彻底告别"填好账号密码还要手动点一次登录"。
-默认配置为汕头大学（`a.stu.edu.cn`），其他 ac_portal 学校改 `config.ini` 即用。
+默认不绑定学校（门户地址由向导探测或手填），ac_portal 系异校差异改 `config.ini` 即用，附离线兼容性自检工具。
 
 > 🇬 [English quick start](#english)
 
@@ -86,11 +86,11 @@ python app_main.py        # 首次运行引导填账号，生成 config.ini
 
 ```ini
 [keeper]
-server = https://a.stu.edu.cn        # 认证服务器（汕大默认）
+server =                            # 认证服务器（留空：向导自动探测或手填，不预填任何学校）
 username = 你的账号                   # 首次运行引导填入；密码存系统凭据管理器
 password = <keyring>                 # 占位——真实密码在 Windows 凭据管理器
 probe_ips = 223.5.5.5,119.29.29.29   # L1 公网探测锚点（IP 直连，绕 DNS）
-campus_dns = 10.129.17.10            # 校园网 DNS（物理栈下解析门户 IP 用）
+campus_dns =                         # 校园网 DNS（留空走系统 DNS；填对则物理栈解析更快更准）
 probe_timeout = 3                    # 探测超时秒数（1~15）
 login_timeout = 0                    # 登录超时秒数；0=自适应 max(6, 2×probe_timeout)，慢门户可调大
 interval = 3                         # 探测周期秒数（钳制 1~300）
@@ -102,31 +102,61 @@ bind_ip =                            # 高级：手动指定物理网卡 IP（�
 clash_api_url =                      # 可选：mihomo 外部控制器（仅本机 loopback）
 clash_api_secret =                   # 控制器密钥（没设留空）
 login_page = /ac_portal/default/pc.html?tabs=pwd
+login_path = /ac_portal/login.php     # 登录 POST 端点（异校不同路径时改这里）
+flux_path = /ac_portal/userflux       # 查流量端点（异校不同路径时改这里）
+probe_path = /generate_204            # 在线探测路径（锚点不提供此路径时改这里）
 user_agent = Mozilla/5.0 ...         # 部分门户校验 UA
 
 [form]
-# 各校 ac_portal 表单差异字段（可选）。汕大无需此节。
+# 各校 ac_portal 表单差异字段（可选），会覆盖/扩展默认表单 opr=pwdLogin。
 # extra_field = value
+
+[response]
+# 异校响应词表（可选，逗号分隔）。默认覆盖汕大/华为系常见形态；
+# 只换词典、判定结构不变。改完用 compat_check.py 验证，详见「异校适配」。
+# success_marks = 成功,登录成功,login_ok
+# negative_marks = 未成功,不成功,失败,错误,error,fail
+# transient_marks = noauth,not taken,请求异常,空响应,timeout,timed out,无法判定
+# hijack_marks = ac_portal,pwdLogin,1.1.1.2
 ```
 
 **配置文件位置**：`%LOCALAPPDATA%\campus-net-autologin\`（config.ini / keeper.log /
 keeper.lock 都在这，与源码/exe 共用同一份）。改完 config.ini 需重启生效
 （配置只在启动时读取）；也可在面板设置里改账号密码服务器并即时生效。
 
-## 适用范围自查
+## 适用范围与异校适配
 
-登录页满足以下任一特征即适用：
+**本工具默认不绑定任何学校**：`server` 留空由向导自动探测或手填，`campus_dns`
+留空走系统 DNS。默认端点/表单/响应词表按华为 ac_portal 系（含汕头大学实测）
+设定，异校差异全部通过 `config.ini` 调整，**无需改代码**。
 
-- 认证页 URL 含 `/ac_portal/`（华为系门户，汕头大学 `http://a.stu.edu.cn` 或 `http://1.1.1.2`）
-- 登录接口为 `{server}/ac_portal/login.php`，表单字段含 `opr=pwdLogin`
+适用前提（满足其一即可试）：
 
-不是这类门户（深澜/Dr.COM 等）？改 `config.ini` 的 `server`（或面板设置页）、
-必要时加 `[form]` 差异字段；协议不匹配的请另寻工具。
+- 认证页 URL 含 `/ac_portal/`（华为系门户）
+- 登录为 `{server}` + 可配 `login_path` 的 POST，表单含 `opr=pwdLogin`
 
-异校适配一句话自救：`server` 填你校认证地址后，**校园 DNS 必须换成你校的**
-——面板"网络设置 → 校园 DNS"，值就是 `ipconfig /all` 里你网卡的第一行
-DNS 服务器（守护会自动回退系统 DNS，但填对解析更快更准）。查流量按
-汕大实测校准，异校可能为空（不影响重连本职）。
+不是这类门户（深澜/Dr.COM 等协议不同）？改端点未必够，请另寻工具。
+
+### 异校适配清单（按优先级）
+
+1. **门户地址**：`server` 填你校认证地址，或用向导自动探测。
+2. **端点**：`login_path` / `flux_path` / `probe_path` 若与默认不同，逐项改。
+   `flux_path` 只影响「查流量」，不影响重连本职。
+3. **表单差异**：`[form]` 段加/覆盖字段（如某些门户要求额外 token）。
+4. **校园 DNS**：`campus_dns` 填 `ipconfig /all` 里网卡的第一行 DNS；留空也能
+   用（系统 DNS 回退），填对则物理栈下解析更快更准。锚点 `probe_ips` 可按需换。
+5. **响应判定**：抓一次登录响应文本（浏览器 F12 / 抓包），用离线自检验证：
+   ```bash
+   python compat_check.py "把登录响应文本粘在这里"
+   python compat_check.py --file response.txt
+   ```
+   输出会告诉你会被判成「成功 / 拒绝 / 瞬态」以及命中哪条规则。**不联网、
+   不发凭据**，可放心在校外先验证。判定与实际不符时，在 `[response]` 段
+   覆盖词表后重跑，直到判对。
+
+> 判定结构（标准 JSON / 伪 JSON / 长短响应分治 / 防误判锚定）是刻意保留的
+> 护栏，不参数化；异校只需换词表。汕头大学用户无需任何 `[response]` 配置。
+> 查流量按源 IP 认会话是汕大实测校准，异校可能返回空表——不影响重连本职。
 
 ## 代理与加速器共存
 

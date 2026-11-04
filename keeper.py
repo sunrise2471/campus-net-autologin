@@ -76,6 +76,9 @@ DEFAULTS = {
     "clash_api_url": "",
     "clash_api_secret": "",
     "login_page": "/ac_portal/default/pc.html?tabs=pwd",
+    "login_path": "/ac_portal/login.php",
+    "flux_path": "/ac_portal/userflux",
+    "probe_path": "/generate_204",
     "campus_dns": "",
     "probe_ips": "223.5.5.5,119.29.29.29",
     "user_agent": ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -154,6 +157,10 @@ def load_config() -> dict:
         # 请求头。password 例外：明文遗留时不得篡改（空格可能是密码的一部分）。
         cfg.update({k: (v if k == "password" else v.strip())
                     for k, v in parser.items("keeper")})
+    if parser.has_section("response"):
+        # 异校响应词表：[response] 段的键加前缀存入同一 cfg，_marks() 消费。
+        cfg.update({"response." + k: v.strip()
+                    for k, v in parser.items("response")})
     return cfg
 
 
@@ -446,8 +453,47 @@ EXCLUDED_SRC_PREFIXES = ("127.", "169.254.", FAKEIP_PREFIX, "198.18.", "198.19."
 L2_PROBE_S = 60.0
 L2_WARN_DEDUP_S = 3600.0
 
-# 200 型门户劫持页指纹（评估 P-1）：华为 AC 的 JS 挑战页常带这些字样
-HIJACK_MARKS = ("ac_portal", "pwdLogin", "1.1.1.2")
+# 响应判定词表默认值：精确等于既有汕大/华为词典，汕大用户零改动。
+# 异校在 config.ini 的 [response] 段覆盖（逗号分隔），见 README「异校适配」。
+RESPONSE_DEFAULTS = {
+    # 不含裸 "success"：英文门户的正向判定走 \bsuccess 正则（防 "unsuccessful"
+    # 误命中，trouble-maker P1-9 护栏保留）。词表只承载中文强标记。
+    "success_marks": "成功,登录成功,login_ok",
+    "negative_marks": "未成功,不成功,失败,错误,error,fail",
+    "transient_marks": "noauth,not taken,请求异常,空响应,timeout,timed out,无法判定",
+    "hijack_marks": "ac_portal,pwdLogin,1.1.1.2",
+}
+
+def _marks(cfg: dict | None, key: str) -> list[str]:
+    """取词表：cfg 里 response.<key> 覆盖则用之，否则回落默认值。"""
+    if cfg and cfg.get("response." + key):
+        return [x.strip() for x in str(cfg["response." + key]).split(",") if x.strip()]
+    return [x.strip() for x in RESPONSE_DEFAULTS[key].split(",") if x.strip()]
+
+
+def compat_check(sample: str, cfg: dict | None = None) -> dict:
+    """门户兼容性自检：喂一段登录响应样本，离线给出判定结论。
+
+    不联网、不发凭据，回答「我校门户的响应会被判成什么」。异校可先抓一次
+    登录响应，再用本工具验证词表是否适配；不适配就改 [response] 段重测。
+    """
+    ok, detail = Keeper.parse_login(sample, cfg)
+    low = (sample or "").lower()
+    transient = any(w in low for w in (x.lower() for x in _marks(cfg, "transient_marks")))
+    if ok:
+        rule = "success/ret_code 正向" if "success" in low or "ret_code" in low \
+            else "伪 JSON success=true" if "'success'" in low \
+            else "词表/短响应正向标记"
+    elif detail == "空响应":
+        rule = "空响应"
+    elif "无法判定" in detail:
+        rule = "长响应无强标记（无法判定）"
+    elif transient:
+        rule = "瞬态错误标记"
+    else:
+        rule = "负向词/服务器拒绝"
+    return {"verdict": "success" if ok else "reject", "rule": rule,
+            "detail": detail, "transient": transient}
 
 
 def is_usable_src(ip: str) -> bool:
@@ -661,13 +707,13 @@ class Keeper:
                    or [x.strip() for x in DEFAULTS["probe_ips"].split(",")]):
             # 空锚点守卫（trouble-maker P2-18）：probe_ips 被清空会永远判离线
             # → 每 tick 登录直到熔断；回落默认锚点
-            status, body = physical_http(ip, ip, "/generate_204",
+            status, body = physical_http(ip, ip, self.cfg["probe_path"],
                                          headers={"Host": "connect.rom.miui.com"},
                                          bind_ip=self.bind_ip,
                                          timeout=self.probe_timeout)
             if status in (0, 301, 302, 307, 308):
                 continue  # 被门户劫持或不可达，试下一个锚点
-            if status == 200 and any(m in body for m in HIJACK_MARKS):
+            if status == 200 and any(m in body for m in _marks(self.cfg, "hijack_marks")):
                 continue  # 200 型门户劫持页（JS 挑战），不是真实互联网
             return True
         return False
@@ -716,7 +762,7 @@ class Keeper:
         import urllib.parse
         form = urllib.parse.urlencode({k: v for k, v in self.form.items()})
         status, text = physical_http(
-            host, ip, "/ac_portal/login.php", method="POST",
+            host, ip, self.cfg["login_path"], method="POST",
             body=form,
             headers={"Content-Type": "application/x-www-form-urlencoded",
                      **self._headers()},
@@ -727,46 +773,51 @@ class Keeper:
         return self.parse_login(text)
 
     @staticmethod
-    def probe_login(server: str, username: str, password: str,
-                    campus_dns: str = "", ssl_verify: bool = False) -> tuple[bool, str]:
+    def probe_login(cfg: dict, username: str, password: str) -> tuple[bool, str]:
         """一次性凭据探针（审查 P0-3/P1-16）：不建 Session、不碰运行中 keeper。
 
-        面板"测试凭据"用它，避免污染正在守护的 keeper 的 cfg/form 与并发登录。
+        与主守护链路同构：端点/UA/Referer/form 差异全部读传入 cfg（通用化
+        B），避免"面板测过、守护却按另一套参数登录"的适配断点。
         """
+        server = cfg["server"]
+        campus_dns = cfg.get("campus_dns", "")
         bind_ip = discover_physical_ip(campus_dns)
         host = server.split("//")[-1].strip("/")
         ip = host if host.replace(".", "").isdigit() else campus_dns_resolve(host, campus_dns, bind_ip)
         if not ip:
-            # 非汕大学校首跑（trouble-maker P1-1）：默认校园 DNS 不可达时
-            # 退回系统 DNS 解析——解析的仍是用户填的 host，凭据不会改道
+            # 校园 DNS 未配置/不可达 → 系统 DNS 回退，解析的仍是用户填的 host
             ip = system_dns_resolve(host)
         if not ip:
             return False, "门户解析失败（校园 DNS 与系统 DNS 都不通，疑似不在校园网），已跳过"
         import urllib.parse
-        form = urllib.parse.urlencode({"opr": "pwdLogin", "rememberPwd": "1",
-                                       "userName": username, "pwd": password})
+        form = urllib.parse.urlencode({**FORM_BASE, "userName": username,
+                                       "pwd": password, **load_form_extras()})
         headers = {"Content-Type": "application/x-www-form-urlencoded",
-                   "User-Agent": DEFAULTS["user_agent"],
-                   "Referer": server + DEFAULTS["login_page"]}
-        status, text = physical_http(host, ip, "/ac_portal/login.php", method="POST",
+                   "User-Agent": cfg["user_agent"],
+                   "Referer": server + cfg["login_page"]}
+        status, text = physical_http(host, ip, cfg["login_path"], method="POST",
                                      body=form, headers=headers, bind_ip=bind_ip,
                                      use_tls=not server.startswith("http://"),
-                                     verify=bool(ssl_verify), timeout=6.0)
+                                     verify=str(cfg.get("ssl_verify", "false")).lower() == "true",
+                                     timeout=float(cfg.get("login_timeout", "0") or 0)
+                                     or max(6.0, 2 * float(cfg.get("probe_timeout", "3"))))
         if status == 0:
             return False, f"请求异常: {text}"
         return Keeper.parse_login(text)
 
     @staticmethod
-    def parse_login(text: str) -> tuple[bool, str]:
-        """登录响应校验（基于 a.stu.edu.cn 实测响应：华为伪 JSON）。
+    def parse_login(text: str, cfg: dict | None = None) -> tuple[bool, str]:
+        """登录响应校验（华为伪 JSON + 标准 JSON + 纯文本多形态分治）。
 
         实测失败响应：{'success':false,'msg':'Task 'NOAUTH:*' not taken',...}
-        特征：单引号包裹 + msg 内嵌单引号 + JS 风格 true/false——
-        标准 JSON 和 ast 都解析不了，用正则按字段提取。
+        判定结构固定（防误判护栏），异校只换词表：cfg 传 response.* 键覆盖，
+        不传则用 RESPONSE_DEFAULTS（汕大/华为行为完全不变）。
         """
         t = (text or "").strip()
         if not t:
             return False, "空响应"
+        success_marks = _marks(cfg, "success_marks")
+        negative_marks = _marks(cfg, "negative_marks")
 
         def _check(data) -> tuple[bool, str] | None:
             """标准 JSON dict（success/ret_code 两类门户）的判定。"""
@@ -782,7 +833,7 @@ class Keeper:
             if "ret_code" in data or "code" in data:
                 code = str(data.get("ret_code", data.get("code", "")))
                 msg = str(data.get("msg") or data.get("message") or "")[:120]
-                if code == "0" or "成功" in msg or _already_online(msg):
+                if code == "0" or any(w in msg for w in success_marks) or _already_online(msg):
                     return True, ""
                 return False, msg or t[:120]
             return None
@@ -809,19 +860,19 @@ class Keeper:
         # 负向词只作用于 ≤200 字符的短响应；长响应只认强正向标记，判不了
         # 归"无法判定"→瞬态短退避，不施加重罚）
         if len(t) <= 200:
-            negative = ("未成功", "不成功", "失败", "错误", "error", "fail")
-            if any(w in t.lower() for w in negative):
+            if any(w in t.lower() for w in (x.lower() for x in negative_marks)):
                 return False, t[:120]
             if re.search(r"login_ok\s*=\s*false", t, re.I):
                 return False, t[:120]
             # 英文门户短响应（评估 P-5）：\b 防 "unsuccessful" 误命中
-            if "login_ok" in t.lower() or "成功" in t \
+            if any(w in t.lower() for w in (x.lower() for x in success_marks)) \
                     or re.search(r"\bsuccess", t, re.I):
                 return True, ""
             return False, t[:120]
         if re.search(r"login_ok\s*=\s*false", t, re.I):
             return False, t[:120]
-        if re.search(r"login_ok\s*=\s*true", t, re.I) or "登录成功" in t:
+        if re.search(r"login_ok\s*=\s*true", t, re.I) \
+                or any(w in t for w in success_marks):
             return True, ""
         return False, "无法判定响应内容"
 
@@ -837,7 +888,7 @@ class Keeper:
         if not ip:
             return {"错误": "门户解析失败（疑似不在校园网）"}
         status, text = physical_http(
-            host, ip, "/ac_portal/userflux", method="POST",
+            host, ip, self.cfg["flux_path"], method="POST",
             headers={"Content-Type": "application/x-www-form-urlencoded",
                      **self._headers()},
             bind_ip=self.bind_ip, use_tls=self._use_tls(), verify=self._tls_verify(),
@@ -964,10 +1015,6 @@ class Keeper:
         else:
             self.handle_rejection(msg)
 
-    # 瞬态错误标记：掉线/时段切换竞态（2026-11-04 02:11 实测 NOAUTH）等，重试即可成功；
-    # "无法判定"= 长响应无强标记（P1-9），短退避重试比 600 秒硬拒绝合理
-    TRANSIENT_MARKS = ("noauth", "not taken", "请求异常", "空响应", "timeout", "timed out", "无法判定")
-
     @staticmethod
     def _redact(text: str) -> str:
         """抹掉响应里的 userName 值（审查 P2-26：日志/截图会泄露学号）。"""
@@ -976,7 +1023,8 @@ class Keeper:
     def handle_rejection(self, msg: str) -> None:
         """拒绝分类退避：瞬态错误短退避快速重试（防明早时段切换卡 10 分钟），
         硬错误（密码/额度/锁定）长退避；瞬态连续 5 次升级为长退避防风暴。"""
-        transient = any(w in msg.lower() for w in self.TRANSIENT_MARKS)
+        transient = any(w in msg.lower() for w in
+                        (x.lower() for x in _marks(self.cfg, "transient_marks")))
         if transient:
             self.transient_streak += 1
             wait = self.reject_backoff if self.transient_streak >= 5 else self.transient_backoff

@@ -59,14 +59,15 @@ class KeeperFacade:
         self.k.add_state_listener(callback)
 
     def test_credentials(self, username: str, password: str, server: str) -> tuple[bool, str]:
-        # 一次性探针，绝不改运行中 keeper 的 cfg/form（审查 P0-3）
-        return Keeper.probe_login(server, username, password,
-                                  self.k.cfg.get("campus_dns", ""),
-                                  str(self.k.cfg.get("ssl_verify", "false")).lower() == "true")
+        # 一次性探针，绝不改运行中 keeper 的 cfg/form（审查 P0-3）；
+        # 传入临时 cfg 副本（仅替换待测 server/账号），与主链路同构
+        cfg = {**self.k.cfg, "server": server, "username": username}
+        return Keeper.probe_login(cfg, username, password)
 
     def detect_portal(self) -> str:
         from keeper import detect_portal
-        return detect_portal(bind_ip=self.k.bind_ip,
+        return detect_portal(probe_ips=str(self.k.cfg.get("probe_ips", "")),
+                             bind_ip=self.k.bind_ip,
                              campus_dns=str(self.k.cfg.get("campus_dns", "")),
                              login_page=str(self.k.cfg.get("login_page", "")))
 
@@ -108,11 +109,16 @@ class SetupFacade:
         pass
 
     def test_credentials(self, username: str, password: str, server: str) -> tuple[bool, str]:
-        return Keeper.probe_login(server, username, password)
+        cfg = load_config()
+        cfg["server"] = server
+        return Keeper.probe_login(cfg, username, password)
 
     def detect_portal(self) -> str:
         from keeper import detect_portal
-        return detect_portal()
+        cfg = load_config()
+        return detect_portal(probe_ips=str(cfg.get("probe_ips", "")),
+                             campus_dns=str(cfg.get("campus_dns", "")),
+                             login_page=str(cfg.get("login_page", "")))
 
     def save_credentials(self, username: str, password: str, server: str) -> None:
         stored = _store_password(username, password)

@@ -372,7 +372,8 @@ def t9_probe_login_no_mutation():
     require_live()  # 向真实门户 POST 假凭据属攻击面，默认跳过（trouble-maker P1-12）
     import keeper as _k
     # 用假凭据走真实服务器（预期被拒），验证返回契约且不抛
-    ok, msg = _k.Keeper.probe_login("https://a.stu.edu.cn", "__nope__", "__nope__")
+    cfg = dict(_k.DEFAULTS, server="https://a.stu.edu.cn")
+    ok, msg = _k.Keeper.probe_login(cfg, "__nope__", "__nope__")
     assert isinstance(ok, bool) and isinstance(msg, str)
     assert ok is False, "假凭据不应成功"
 
@@ -1077,8 +1078,8 @@ def t17_probe_login_uses_system_dns_when_no_campus_dns():
         _k.system_dns_resolve = lambda h: "203.0.113.9"
         _k.discover_physical_ip = lambda dns="": "192.0.2.7"
         _k.physical_http = lambda *a, **kw: (200, "{'success':true}")
-        ok, _ = _k.Keeper.probe_login("https://portal.example.edu", "u", "p",
-                                      campus_dns="", ssl_verify=False)
+        cfg = dict(_k.DEFAULTS, server="https://portal.example.edu", campus_dns="")
+        ok, _ = _k.Keeper.probe_login(cfg, "u", "p")
         assert ok is True
         assert seen.get("dns_ip", "") == "", \
             f"campus_dns 为空不应回落到任何学校专属 DNS，实际 {seen.get('dns_ip')!r}"
@@ -1143,6 +1144,209 @@ check("空 DNS 选路不回落汕大段", t17_lan_probe_no_stu_fallback)
 check("凭据探针无校园 DNS 走系统 DNS", t17_probe_login_uses_system_dns_when_no_campus_dns)
 check("向导不预填汕大域名", t17_wizard_does_not_prefill_stu_url)
 check("空校园 DNS 不发包", t17_campus_dns_resolve_empty_does_not_send)
+
+print("== 循环18：通用性 B（端点可配 + 旁路同构）==")
+
+
+def _cfg(**over):
+    from keeper import DEFAULTS
+    c = dict(DEFAULTS)
+    c.update({"username": "u", "password": "p", "server": "https://portal.example.edu",
+              "campus_dns": "10.0.0.1", "bind_ip": "192.0.2.7"})
+    c.update(over)
+    return c
+
+
+def t18_login_path_configurable():
+    """改 login_path 后，登录 POST 必须打到新端点（行为：请求目标 path）。"""
+    import keeper as _k
+    paths = []
+    old_http, old_dns = _k.physical_http, _k.campus_dns_resolve
+    try:
+        _k.campus_dns_resolve = lambda *a, **kw: "203.0.113.5"
+        def fake_http(host, ip, path, **kw):
+            paths.append(path)
+            return 200, "{'success':true}"
+        _k.physical_http = fake_http
+        k = _k.Keeper(_cfg(login_path="/custom/auth.cgi"))
+        ok, _ = k.do_login()
+        assert ok is True
+        assert paths and paths[-1] == "/custom/auth.cgi", \
+            f"登录端点应取 login_path，实际 {paths!r}"
+    finally:
+        _k.physical_http, _k.campus_dns_resolve = old_http, old_dns
+
+
+def t18_flux_path_configurable():
+    """改 flux_path 后，查流量必须打到新端点。"""
+    import keeper as _k
+    paths = []
+    old_http, old_dns = _k.physical_http, _k.campus_dns_resolve
+    try:
+        _k.campus_dns_resolve = lambda *a, **kw: "203.0.113.5"
+        def fake_http(host, ip, path, **kw):
+            paths.append(path)
+            return 200, "<tr><td>已用</td><td>1GB</td></tr>"
+        _k.physical_http = fake_http
+        k = _k.Keeper(_cfg(flux_path="/custom/usage"))
+        k.fetch_flux()
+        assert paths and paths[-1] == "/custom/usage", \
+            f"流量端点应取 flux_path，实际 {paths!r}"
+    finally:
+        _k.physical_http, _k.campus_dns_resolve = old_http, old_dns
+
+
+def t18_probe_path_configurable():
+    """改 probe_path 后，在线探测必须请求新路径。"""
+    import keeper as _k
+    paths = []
+    old_http = _k.physical_http
+    try:
+        def fake_http(host, ip, path, **kw):
+            paths.append(path)
+            return 404, ""      # 真实到达公网 = 在线
+        _k.physical_http = fake_http
+        k = _k.Keeper(_cfg(probe_path="/custom_204"))
+        assert k.probe_online() is True
+        assert paths and paths[0] == "/custom_204", \
+            f"探测端点应取 probe_path，实际 {paths!r}"
+    finally:
+        _k.physical_http = old_http
+
+
+def t18_probe_login_shares_cfg_paths():
+    """向导/测试链路的 probe_login 必须与主链路读同一套端点配置。"""
+    import keeper as _k
+    paths = []
+    old_http, old_dns, old_disc = _k.physical_http, _k.campus_dns_resolve, _k.discover_physical_ip
+    try:
+        _k.campus_dns_resolve = lambda *a, **kw: "203.0.113.5"
+        _k.discover_physical_ip = lambda dns="": "192.0.2.7"
+        def fake_http(host, ip, path, **kw):
+            paths.append(path)
+            return 200, "{'success':true}"
+        _k.physical_http = fake_http
+        cfg = _cfg(login_path="/custom/auth.cgi")
+        ok, _ = _k.Keeper.probe_login(cfg, "u", "p")
+        assert ok is True
+        assert paths and paths[-1] == "/custom/auth.cgi", \
+            f"probe_login 应读 cfg 的 login_path，实际 {paths!r}"
+    finally:
+        _k.physical_http, _k.campus_dns_resolve = old_http, old_dns
+        _k.discover_physical_ip = old_disc
+
+
+def t18_detect_portal_uses_cfg_anchors():
+    """自动探测必须使用调用方传入的 probe_ips，不回落内置汕大锚点。"""
+    import keeper as _k
+    seen = []
+
+    def fake_http(host, ip, path, **kw):
+        seen.append(ip)
+        return 204, {}, ""
+    got = _k.detect_portal(probe_ips="198.51.100.7", campus_dns="10.0.0.1",
+                           login_page="/ac_portal/pc.html", _http=fake_http)
+    assert got == ""
+    assert seen == ["198.51.100.7"], f"应只用传入锚点，实际 {seen!r}"
+
+
+check("登录端点可配", t18_login_path_configurable)
+check("流量端点可配", t18_flux_path_configurable)
+check("探测端点可配", t18_probe_path_configurable)
+check("probe_login 与主链路同构", t18_probe_login_shares_cfg_paths)
+check("自动探测用传入锚点", t18_detect_portal_uses_cfg_anchors)
+
+print("== 循环19：通用性 B3/C（响应词表可配 + 兼容性自检）==")
+
+
+def t19_response_marks_defaults_keep_behavior():
+    """默认词表必须精确等于现有汕大词典（向后兼容，不偷偷改判定结果）。"""
+    from keeper import RESPONSE_DEFAULTS
+    assert "noauth" in RESPONSE_DEFAULTS["transient_marks"]
+    assert "not taken" in RESPONSE_DEFAULTS["transient_marks"]
+    assert "1.1.1.2" in RESPONSE_DEFAULTS["hijack_marks"]
+    assert "成功" in RESPONSE_DEFAULTS["success_marks"]
+
+
+def t19_response_marks_configurable():
+    """异校在 [response] 段改词典后，判定结果随之变化（可配且真被消费）。"""
+    import keeper as _k
+    # 一段不含任何内置标记的短响应：默认判"无法判定/拒绝"
+    text = "authed_ok=1 welcome"
+    default_ok, _ = _k.Keeper.parse_login(text)
+    assert default_ok is False, "默认词典下这段响应不应判成功"
+    cfg = dict(_k.DEFAULTS)
+    cfg["response.success_marks"] = "authed_ok,welcome"
+    # 注入点：parse_login 接受 cfg（第 2 个可选参数），不改静态默认
+    ok, _ = _k.Keeper.parse_login(text, cfg)
+    assert ok is True, "配了 success_marks 后同一段响应应判成功"
+
+
+def t19_transient_marks_configurable():
+    """自定义瞬态标记须被 handle_rejection 采用（异校 NOAUTH 类错误短退避）。"""
+    import keeper as _k
+    cfg = _cfg(**{"response.transient_marks": "portallag,busy"})
+    k = _k.Keeper(cfg)
+    k.handle_rejection("PortalLag: retry later")
+    assert k.reject_until > 0
+    # 瞬态 = 短退避（< 硬退避 600）
+    assert k.reject_until - __import__("time").monotonic() < 600, \
+        "自定义瞬态标记应走短退避"
+
+
+def t19_compat_check_offline():
+    """兼容性自检：喂一段响应样本，离线给出判定与命中规则（不联网）。"""
+    from keeper import compat_check
+    r = compat_check("{'success':true,'msg':'ok'}")
+    assert r["verdict"] == "success", r
+    assert r["rule"], "应给出命中的判定规则名"
+    r2 = compat_check("Task 'NOAUTH:*' not taken")
+    assert r2["verdict"] == "reject", r2
+    assert r2["transient"] is True, "NOAUTH 应识别为瞬态（可重试）"
+
+
+def t19_compat_check_custom_marks():
+    """自检须支持传入自定义词典：异校可验证自己的响应能否被正确判定。"""
+    from keeper import compat_check
+    cfg = {"response.success_marks": "authed_ok,welcome"}
+    r = compat_check("authed_ok=1 welcome", cfg)
+    assert r["verdict"] == "success", r
+
+
+check("默认词表保持既有行为", t19_response_marks_defaults_keep_behavior)
+check("成功词表可配", t19_response_marks_configurable)
+check("瞬态词表可配", t19_transient_marks_configurable)
+check("兼容性自检离线可用", t19_compat_check_offline)
+check("兼容性自检支持自定义词表", t19_compat_check_custom_marks)
+
+
+def t19_compat_cli():
+    """独立自检 CLI：喂响应文本，离线打印判定结论（异校自查入口）。"""
+    out = subprocess.run(
+        [sys.executable, "-I", str(ROOT / "compat_check.py"), "{'success':true}"],
+        capture_output=True, text=True, timeout=30)
+    assert out.returncode == 0, out.stderr
+    assert "success" in out.stdout.lower(), out.stdout
+
+
+def t19_compat_cli_reads_response_ini():
+    """自检 CLI 须读 [response] 段：异校配好词表后，样本判定随之改变。"""
+    import tempfile
+    d = Path(tempfile.mkdtemp())
+    appdir = d / "campus-net-autologin"
+    appdir.mkdir(parents=True, exist_ok=True)
+    ini = appdir / "config.ini"
+    ini.write_text("[response]\nsuccess_marks = authed_ok\n", encoding="utf-8")
+    env = dict(os.environ, LOCALAPPDATA=str(d))
+    out = subprocess.run(
+        [sys.executable, "-I", str(ROOT / "compat_check.py"), "authed_ok=1"],
+        capture_output=True, text=True, timeout=30, env=env)
+    assert out.returncode == 0, out.stderr
+    assert "success" in out.stdout.lower(), out.stdout
+
+
+check("兼容性自检 CLI 可用", t19_compat_cli)
+check("自检 CLI 读取 [response] 配置", t19_compat_cli_reads_response_ini)
 
 print(f"\n结果: PASS={len(PASS)} FAIL={len(FAIL)} SKIP={len(SKIP)}"
       + ("（真实门户项未启用）" if not LIVE and SKIP else ""))
