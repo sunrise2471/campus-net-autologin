@@ -131,5 +131,68 @@ check("README 覆盖全部配置项", t4_readme_documents_every_config)
 check("README 无过时配置", t4_readme_no_stale_config)
 check("README 覆盖新架构", t4_readme_covers_new_architecture)
 
+print("== 循环5：首配向导行为 ==")
+import builtins
+import tempfile
+import keeper as _km
+
+
+def _with_temp_config(fn):
+    """把 CONFIG_FILE 指向临时目录执行 fn（隔离真实配置，测公共行为）。"""
+    tmp = Path(tempfile.mkdtemp()) / "config.ini"
+    old = _km.CONFIG_FILE
+    _km.CONFIG_FILE = tmp
+    try:
+        return fn(tmp)
+    finally:
+        _km.CONFIG_FILE = old
+
+
+def t5_wizard_generates_config():
+    """无配置 + 有终端：引导输入账号密码 → 生成 config.ini 并返回含凭据的 cfg。"""
+    def run(tmp):
+        inputs = iter(["myuser", "mypass"])
+        old_in, old_gp = builtins.input, _km.getpass.getpass
+        builtins.input = lambda *a: next(inputs)
+        _km.getpass.getpass = lambda *a: next(inputs)
+        try:
+            cfg = _km.ensure_config(_km.load_config())
+        finally:
+            builtins.input, _km.getpass.getpass = old_in, old_gp
+        assert cfg and cfg["username"] == "myuser"
+        assert tmp.is_file(), "应生成 config.ini"
+        return cfg
+    _with_temp_config(run)
+
+
+def t5_wizard_headless_guides():
+    """无配置 + 无终端（pythonw）：返回 None 且日志指引手动运行，不崩溃。"""
+    def run(tmp):
+        old_stdin = _km.sys.stdin
+        class _NoTTY:
+            def isatty(self): return False
+        _km.sys.stdin = _NoTTY()
+        try:
+            cfg = _km.ensure_config(_km.load_config())
+        finally:
+            _km.sys.stdin = old_stdin
+        assert cfg is None, "无终端应返回 None 而非崩溃"
+    _with_temp_config(run)
+
+
+def t5_existing_config_missing_password_reports():
+    """已有 config 但缺密码：返回 None 提示编辑，不覆盖已有文件。"""
+    def run(tmp):
+        tmp.write_text("[keeper]\nusername = u\npassword =\n", encoding="utf-8")
+        cfg = _km.ensure_config(_km.load_config())
+        assert cfg is None
+        assert "username = u" in tmp.read_text(encoding="utf-8"), "不应覆盖已有配置"
+    _with_temp_config(run)
+
+
+check("向导：引导生成配置", t5_wizard_generates_config)
+check("向导：无终端优雅退出", t5_wizard_headless_guides)
+check("向导：缺密码不覆盖已有", t5_existing_config_missing_password_reports)
+
 print(f"\n结果: PASS={len(PASS)} FAIL={len(FAIL)}")
 sys.exit(1 if FAIL else 0)

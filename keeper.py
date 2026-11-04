@@ -141,7 +141,8 @@ def ensure_config(cfg: dict) -> dict | None:
         logging.getLogger("keeper").error(
             "未找到 config.ini：请在终端手动运行一次 python keeper.py 完成账号初始化")
         return None
-    print("首次运行，请填写校园网账号（明文保存在 config.ini，请勿提交仓库或外传）")
+    print("首次运行，请填写校园网账号（密码随后存入系统凭据管理器；"
+          "不可用时暂存本地 config.ini，均请勿提交仓库或外传）")
     cfg["username"] = input("账号: ").strip()
     cfg["password"] = getpass.getpass("密码: ").strip()
     if not cfg["username"]:

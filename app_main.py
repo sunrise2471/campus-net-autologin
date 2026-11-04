@@ -29,10 +29,10 @@ def assemble(start_keeper: bool = True):
 
     log = logging.getLogger("keeper")
     cfg = load_config()
-    cfg = migrate_ini_placeholder(cfg)
-    cfg = ensure_config(cfg)
+    cfg = ensure_config(cfg)          # 首跑引导生成（可能写入明文）
     if not cfg:
         return None, None, None
+    cfg = migrate_ini_placeholder(cfg)  # 迁移到 keyring（在生成之后，防首跑明文残留）
 
     keeper = Keeper(cfg)
     if start_keeper:
