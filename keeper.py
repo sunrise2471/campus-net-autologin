@@ -2,7 +2,9 @@
 # -*- coding: utf-8 -*-
 """campus-net-autologin — ac_portal 系校园网自动掉线检测与自动重连守护。
 
-适用：华为系 ac_portal 门户（登录接口/表单/响应可在 config.ini 配置）。
+适用：ac_portal 门户的「朴素变体」（明文密码、无 auth_tag；登录接口/表单/
+响应可在 config.ini 配置）。带 auth_tag/密码加密的变体与 eportal/Srun 等
+异协议族不在范围——先用 compat_check.py --detect 判定适用性。
 默认值不绑定任何学校：server 由向导探测或手填，campus_dns 留空走系统 DNS。
 
 掉线检测（三层防误判）：公网 204 探测 → 认证服务器存活确认 → 登录响应二次校验。
@@ -496,6 +498,58 @@ def compat_check(sample: str, cfg: dict | None = None) -> dict:
         rule = "负向词/服务器拒绝"
     return {"verdict": "success" if ok else "reject", "rule": rule,
             "detail": detail, "transient": transient}
+
+
+# ---------------- 协议指纹（异校适用性判定） ----------------
+
+# 校园网门户协议族特征（2026-11-04 公开抓包/开源脚本调研，非臆测）：
+# 校园网认证是多协议割裂市场——ac_portal / eportal（Dr.COM、锐捷等）/ 深澜
+# Srun 等，端点、表单、登录流程互不兼容；本工具只自动化 ac_portal 族。
+FAMILY_MARKERS = {
+    "eportal": ("interface.do", "eportal", "drcom", "ddddd=", "0mkkey"),
+    "srun": ("srun",),
+}
+
+# ac_portal 族内变体标记：命中即"明文单 POST 登不进"，属流程级差异，
+# 改 config.ini 无法适配（本工具暂不支持）。
+AUTH_TAG_MARK = "auth_tag"   # 一次性令牌/时间戳：提交前须从页面取
+PWD_ENCRYPT_MARKS = ("md5", "sha1", "sha256", "encrypt", "rsa", "aes")
+
+
+def protocol_fingerprint(sample: str) -> dict:
+    """登录页/抓包样本 → 协议族 + 适用性三态结论（离线，零凭据）。
+
+    - 朴素 ac_portal（明文密码、无 auth_tag）→ compatible（本工具适用）
+    - ac_portal 变体（auth_tag / 密码加密）→ variant_unsupported（端点对，
+      流程不同，改 config 登不进）
+    - eportal / srun 等异协议 → other_protocol；无任何特征 → unknown
+    """
+    low = (sample or "").lower()
+    if "ac_portal" in low or "pwdlogin" in low:
+        needs_tag = AUTH_TAG_MARK in low
+        pwd_enc = any(m in low for m in PWD_ENCRYPT_MARKS)
+        if needs_tag or pwd_enc:
+            verdict = "variant_unsupported"
+            advice = ("ac_portal 变体：提交前需取 auth_tag（一次性令牌）或对密码"
+                      "加密后再 POST——流程级差异，改 config.ini 无法适配，本工具暂不支持。")
+        else:
+            verdict = "compatible"
+            advice = ("朴素 ac_portal（明文密码、无 auth_tag）：按 README「异校适配清单」"
+                      "填 server/campus_dns 即可试用，再用默认模式验证响应判定。")
+        return {"family": "ac_portal", "verdict": verdict,
+                "needs_auth_tag": needs_tag, "pwd_encrypted": pwd_enc,
+                "advice": advice}
+    for family, marks in FAMILY_MARKERS.items():   # 字典序即判定优先级
+        if any(m in low for m in marks):
+            return {"family": family, "verdict": "other_protocol",
+                    "needs_auth_tag": False, "pwd_encrypted": False,
+                    "advice": (f"非 ac_portal 门户（{family} 系），本工具不适用；"
+                               "请另寻对应协议的自动化工具。")}
+    return {"family": "unknown", "verdict": "unknown",
+            "needs_auth_tag": False, "pwd_encrypted": False,
+            "advice": ("样本中未识别出已知门户特征。请确认抓的是登录页或登录 POST"
+                       "（应含 ac_portal/login.php 与 opr=pwdLogin 字样），"
+                       "或对照 README「适用范围与异校适配」。")}
 
 
 def is_usable_src(ip: str) -> bool:

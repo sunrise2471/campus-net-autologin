@@ -1781,6 +1781,83 @@ def t24_bind_ip_rediscovered_on_portal_down():
 
 check("portal_down 重发现绑定源", t24_bind_ip_rediscovered_on_portal_down)
 
+print("== 循环25：协议指纹（异校适用性三态判定）==")
+
+
+def t25_fp_plain_ac_portal():
+    """朴素 ac_portal 登录页（明文密码、无 auth_tag）→ 判本工具适用。"""
+    from keeper import protocol_fingerprint
+    page = ('<form action="/ac_portal/login.php" method="post">'
+            '<input name="opr" value="pwdLogin">'
+            '<input name="userName"><input name="pwd"><input name="rememberPwd"></form>')
+    r = protocol_fingerprint(page)
+    assert r["family"] == "ac_portal", r
+    assert r["verdict"] == "compatible", r
+    assert r["needs_auth_tag"] is False and r["pwd_encrypted"] is False, r
+    assert r["advice"], "必须给出下一步建议"
+
+
+def t25_fp_auth_tag_variant():
+    """带 auth_tag 一次性令牌的 ac_portal（深信服系常见变体）→ 判暂不支持。"""
+    from keeper import protocol_fingerprint
+    page = ('ac_portal login data={"opr":"pwdLogin","userName":"u","pwd":pwd,'
+            '"auth_tag":rckey,"rememberPwd":1}')
+    r = protocol_fingerprint(page)
+    assert r["family"] == "ac_portal", r
+    assert r["verdict"] == "variant_unsupported", r
+    assert r["needs_auth_tag"] is True, r
+
+
+def t25_fp_encrypted_pwd_variant():
+    """登录前对密码做哈希/加密的 ac_portal → 判暂不支持（明文提交无效）。"""
+    from keeper import protocol_fingerprint
+    page = ('ac_portal/login.php opr=pwdLogin '
+            'var h = hex_md5(password); pwd.value = h;')
+    r = protocol_fingerprint(page)
+    assert r["family"] == "ac_portal", r
+    assert r["verdict"] == "variant_unsupported", r
+    assert r["pwd_encrypted"] is True, r
+
+
+def t25_fp_other_families():
+    """eportal（Dr.COM/锐捷）/ 深澜 Srun / 无特征 → 各判其族，不冒充 ac_portal。"""
+    from keeper import protocol_fingerprint
+    r = protocol_fingerprint("POST /eportal/InterFace.do?method=login queryString userId")
+    assert r["family"] == "eportal" and r["verdict"] == "other_protocol", r
+    r2 = protocol_fingerprint("srun_portal_pc.php?ac_id=1 action=login username password")
+    assert r2["family"] == "srun" and r2["verdict"] == "other_protocol", r2
+    r3 = protocol_fingerprint("<html>欢迎访问本校网络</html>")
+    assert r3["family"] == "unknown" and r3["verdict"] == "unknown", r3
+
+
+def t25_cli_detect_mode():
+    """自检 CLI --detect 模式：喂登录页样本，离线给出协议族与适用性结论。"""
+    out = subprocess.run(
+        [sys.executable, "-I", str(ROOT / "compat_check.py"), "--detect",
+         '<form action="/ac_portal/login.php">opr=pwdLogin userName pwd rememberPwd</form>'],
+        capture_output=True, text=True, timeout=30)
+    assert out.returncode == 0, out.stderr
+    assert "ac_portal" in out.stdout, out.stdout
+    assert "compatible" in out.stdout, out.stdout
+
+
+def t25_cli_detect_other_protocol():
+    """--detect 对非 ac_portal 样本明确说「不适用」，不让用户瞎配。"""
+    out = subprocess.run(
+        [sys.executable, "-I", str(ROOT / "compat_check.py"), "--detect",
+         "POST /eportal/InterFace.do?method=login queryString userId"],
+        capture_output=True, text=True, timeout=30)
+    assert out.returncode == 0, out.stderr
+    assert "other_protocol" in out.stdout and "不适用" in out.stdout, out.stdout
+
+
+check("指纹：朴素 ac_portal 判适用", t25_fp_plain_ac_portal)
+check("指纹：auth_tag 变体判暂不支持", t25_fp_auth_tag_variant)
+check("指纹：密码加密变体判暂不支持", t25_fp_encrypted_pwd_variant)
+check("指纹：异协议各判其族", t25_fp_other_families)
+check("指纹 CLI --detect 可用", t25_cli_detect_mode)
+check("指纹 CLI 异协议明确说不适用", t25_cli_detect_other_protocol)
+
 print(f"\n结果: PASS={len(PASS)} FAIL={len(FAIL)} SKIP={len(SKIP)}"
       + ("（真实门户项未启用）" if not LIVE and SKIP else ""))
 sys.exit(1 if FAIL else 0)

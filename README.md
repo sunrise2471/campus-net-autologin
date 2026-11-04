@@ -112,7 +112,7 @@ user_agent = Mozilla/5.0 ...         # 部分门户校验 UA
 # extra_field = value
 
 [response]
-# 异校响应词表（可选，逗号分隔）。默认覆盖汕大/华为系常见形态；
+# 异校响应词表（可选，逗号分隔）。默认覆盖汕大实测形态；
 # 只换词典、判定结构不变。改完用 compat_check.py 验证，详见「异校适配」。
 # success_marks = 成功,登录成功,login_ok
 # negative_marks = 未成功,不成功,失败,错误,error,fail
@@ -127,22 +127,41 @@ keeper.lock 都在这，与源码/exe 共用同一份）。改完 config.ini 需
 ## 适用范围与异校适配
 
 **本工具默认不绑定任何学校**：`server` 留空由向导自动探测或手填，`campus_dns`
-留空走系统 DNS。默认端点/表单/响应词表按华为 ac_portal 系（含汕头大学实测）
+留空走系统 DNS。默认端点/表单/响应词表按 ac_portal 门户（汕头大学实测）
 设定，异校差异全部通过 `config.ini` 调整，**无需改代码**。
+
+**边界先说清**（2026-11-04 公开抓包/开源脚本调研）：校园网门户是**多协议
+割裂**的市场——ac_portal / eportal（Dr.COM、锐捷等）/ 深澜 Srun 等族的
+端点、表单、登录流程互不兼容。本工具只自动化 **ac_portal 族的「朴素变体」**：
+明文密码、无 auth_tag（汕大实测可用）。带 auth_tag（一次性令牌）或密码加密
+的 ac_portal 变体、以及 eportal/Srun 等异协议族**不在范围**——流程级差异，
+改 config.ini 无法适配。
+
+异校第一步，用协议指纹离线判定（0 凭据、不联网）：
+
+```bash
+python compat_check.py --detect <登录页样本>      # 文本或 --file page.html
+```
+
+输出三态结论：**适用**（朴素 ac_portal）/ **变体暂不支持**（auth_tag/密码
+加密）/ **不适用**（eportal/Srun 等异协议或特征不明）。
 
 适用前提（满足其一即可试）：
 
-- 认证页 URL 含 `/ac_portal/`（华为系门户）
+- 认证页 URL 含 `/ac_portal/`
 - 登录为 `{server}` + 可配 `login_path` 的 POST，表单含 `opr=pwdLogin`
 
-不是这类门户（深澜/Dr.COM 等协议不同）？改端点未必够，请另寻工具。
+不是这类门户？改端点未必够（流程不同），请用 `--detect` 确认后另寻工具。
 
-### 异校适配清单（按优先级）
+### 异校适配清单（先用 --detect 判族，再按需逐项）
 
+0. **协议指纹**：`python compat_check.py --detect <登录页样本>`——不是朴素
+   ac_portal 就此打住，别浪费时间改配置。
 1. **门户地址**：`server` 填你校认证地址，或用向导自动探测。
 2. **端点**：`login_path` / `flux_path` / `probe_path` 若与默认不同，逐项改。
    `flux_path` 只影响「查流量」，不影响重连本职。
-3. **表单差异**：`[form]` 段加/覆盖字段（如某些门户要求额外 token）。
+3. **表单差异**：`[form]` 段加/覆盖字段（仅限"多带一个普通字段"的形态；
+   需要取页面令牌或先加密密码的流程级差异不在可配范围）。
 4. **校园 DNS**：`campus_dns` 填 `ipconfig /all` 里网卡的第一行 DNS；留空也能
    用（系统 DNS 回退），填对则物理栈下解析更快更准。锚点 `probe_ips` 可按需换。
 5. **响应判定**：抓一次登录响应文本（浏览器 F12 / 抓包），用离线自检验证：
