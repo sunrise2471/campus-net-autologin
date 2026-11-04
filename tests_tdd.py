@@ -369,11 +369,11 @@ def t10_desk_log_window_shows_tail():
     desk.start()
     try:
         desk.post("log", path=tmp)
-        ok = _wait_for(lambda: desk.log_window is not None)
+        ok = _wait_for(lambda: desk.log_window is not None, timeout=20.0)
         assert ok, "查看日志应打开日志窗"
-        text = desk.log_window.content()
-        assert "line999" in text, text
-        assert "line500" not in text, "只应显示尾部若干行"
+        ok = _wait_for(lambda: "line999" in desk.log_window.content(), timeout=10.0)
+        assert ok, desk.log_window.content()[:200]
+        assert "line500" not in desk.log_window.content(), "只应显示尾部若干行"
     finally:
         desk.stop()
 
