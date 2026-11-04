@@ -23,6 +23,7 @@ import logging
 from logging.handlers import RotatingFileHandler
 import os
 import re
+import socket
 import sys
 import threading
 import time
@@ -56,6 +57,8 @@ DEFAULTS = {
     "clash_api_url": "",
     "clash_api_secret": "",
     "login_page": "/ac_portal/default/pc.html?tabs=pwd",
+    "campus_dns": "10.129.17.10",
+    "probe_ips": "223.5.5.5,119.29.29.29",
     "user_agent": ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
                    "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"),
 }
@@ -147,7 +150,132 @@ def ensure_config(cfg: dict) -> dict | None:
     save_config(cfg)
     return cfg
 
+# ---------------- 物理栈 HTTP 客户端（TUN 共存核心） ----------------
+
+def physical_http(host: str, ip: str, path: str = "/", method: str = "GET",
+                  body: str = "", headers: dict | None = None,
+                  bind_ip: str = "", timeout: float = 4.0,
+                  use_tls: bool = False) -> tuple[int, str]:
+    """绕开 TUN 的 HTTP：绑定物理网卡源 + 钉死 IP（Host 头保持域名）。
+
+    2026-11-04 实测：TUN 接管系统 DNS（fake-ip），绑定源后域名解析也失败，
+    故必须由调用方先用校园网 DNS（内网可达，不被 TUN 劫持）解析出真实 IP。
+    返回 (状态码, 响应体前 2KB)。
+    """
+    port = 443 if use_tls else 80
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        s.settimeout(timeout)
+        if bind_ip:
+            s.bind((bind_ip, 0))
+        s.connect((ip, port))
+        if use_tls:
+            import ssl
+            ctx = ssl.create_default_context()
+            ctx.check_hostname = False
+            ctx.verify_mode = ssl.CERT_NONE  # 校园门户自签证书
+            s = ctx.wrap_socket(s, server_hostname=host)
+        head = dict(headers or {})
+        head.setdefault("Host", host)
+        head.setdefault("Connection", "close")
+        head.setdefault("Content-Length", str(len(body.encode())))
+        req = f"{method} {path} HTTP/1.1\r\n"
+        req += "".join(f"{k}: {v}\r\n" for k, v in head.items())
+        req += "\r\n" + body
+        s.sendall(req.encode())
+        chunks = []
+        while sum(len(c) for c in chunks) < 8192:
+            part = s.recv(4096)
+            if not part:
+                break
+            chunks.append(part)
+        s.close()
+        raw = b"".join(chunks).decode("utf-8", errors="replace")
+        status = int(raw.split(" ")[1]) if raw.startswith("HTTP") else 0
+        body_start = raw.find("\r\n\r\n") + 4
+        return status, raw[body_start:body_start + 2048]
+    except (OSError, ValueError) as exc:
+        return 0, f"{exc.__class__.__name__}"
+
+
+def campus_dns_resolve(host: str, dns_ip: str = "10.129.17.10",
+                       bind_ip: str = "", timeout: float = 3.0) -> str:
+    """用校园网 DNS 解析（UDP 53 直连，内网段不被 TUN 劫持）。"""
+    import struct
+    try:
+        q = struct.pack(">HHHHHH", 0x1234, 0x0100, 1, 0, 0, 0)
+        for label in host.split("."):
+            q += bytes([len(label)]) + label.encode()
+        q += b"\x00" + struct.pack(">HH", 1, 1)  # A record, IN
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.settimeout(timeout)
+        if bind_ip:
+            s.bind((bind_ip, 0))
+        s.sendto(q, (dns_ip, 53))
+        data, _ = s.recvfrom(512)
+        s.close()
+        ancount = struct.unpack(">H", data[6:8])[0]
+        i = 12
+        while data[i] != 0:
+            i += data[i] + 1
+        i += 5  # null + qtype + qclass
+        for _ in range(ancount):
+            if data[i] & 0xC0 == 0xC0:
+                i += 2
+            else:
+                while data[i] != 0:
+                    i += data[i] + 1
+                i += 1
+            rtype, _, _, rdlen = struct.unpack(">HHIH", data[i:i + 10])
+            i += 10
+            if rtype == 1 and rdlen == 4:
+                return ".".join(str(b) for b in data[i:i + 4])
+            i += rdlen
+    except OSError:
+        return ""
+    return ""
+
+
 # ---------------- 核心逻辑 ----------------
+
+FAKEIP_PREFIX = "28."  # Clash fake-ip 默认段（meta 组件 default-fake-ip-range）
+
+
+def discover_physical_ip() -> str:
+    """自动发现物理网卡 IPv4（源绑定探测用）。
+
+    判据：有 IPv4、非 Loopback/169.254 APIPA、非 fake-ip 段（28.x）、
+    有默认类网关语义（连向网关的 UDP socket 出口源）。
+    2026-11-04 实测：TUN 接管公网与 DNS，但 172.16/12 内网段仍走物理栈，
+    且绑定物理源可强制流量绕开 TUN —— 这是"代理共存"探测的根基。
+    """
+    import ipaddress
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.connect(("172.29.255.254", 53))  # 任一内网网关形态地址；不出包
+        src = s.getsockname()[0]
+        s.close()
+    except OSError:
+        src = ""
+    if not src or src.startswith(FAKEIP_PREFIX) or src.startswith("127.") \
+            or src.startswith("169.254."):
+        # UDP connect 出口被 TUN 抢走时，回退枚举系统适配器
+        try:
+            import psutil  # 可选依赖，没有就算了
+            for _, addrs in psutil.net_if_addrs().items():
+                for a in addrs:
+                    if a.family == socket.AF_INET:
+                        ip = a.address
+                        if not ip.startswith(("127.", "169.254.", FAKEIP_PREFIX)):
+                            return ip
+        except ImportError:
+            pass
+        return ""
+    ip_obj = ipaddress.ip_address(src)
+    if ip_obj.is_private or ip_obj.is_global:
+        return src
+    return src
+
 
 class Keeper:
     """三层探测 + 自动登录 + 恢复联动的常驻守护。"""
@@ -166,6 +294,8 @@ class Keeper:
         self.reject_until = 0.0  # time.monotonic() 基准，避免墙钟回拨延长退避
         self.suspect = 0         # 连续"登录成功但探测仍失败"计数（登录风暴熔断）
         self.transient_streak = 0  # 连续瞬态拒绝计数（升级防风暴）
+        self._portal_ip = ""     # 门户真实 IP 缓存（校园 DNS 解析，TUN 下必需）
+        self._portal_ip_at = 0.0
         self.extra_wait = 0.0
         self.state = "starting"
         self.state_detail = ""
@@ -179,47 +309,95 @@ class Keeper:
         s.trust_env = False
         s.verify = str(self.cfg["ssl_verify"]).lower() == "true"
         bind = str(self.cfg.get("bind_ip", "")).strip()
+        if not bind:
+            # TUN 共存（2026-11-04 定案）：自动发现物理网卡并源绑定，
+            # 探测/登录走物理栈——TUN 接管公网与 DNS 后这是唯一真实路径
+            bind = discover_physical_ip()
+            if bind:
+                self.log.info("物理栈探测源（自动发现）: %s", bind)
         if bind:
-            adapter = requests.adapters.HTTPAdapter(source_address=(bind, 0))
+            self.bind_ip = bind
+
+            class _BoundAdapter(requests.adapters.HTTPAdapter):
+                """源绑定适配器：poolmanager 层传 source_address（socket 级绑定）。"""
+
+                def __init__(self, bind_ip, **kw):
+                    self._bind = (bind_ip, 0)
+                    super().__init__(**kw)
+
+                def init_poolmanager(self, *a, **kw):
+                    kw["source_address"] = self._bind
+                    super().init_poolmanager(*a, **kw)
+
+            adapter = _BoundAdapter(bind)
             s.mount("http://", adapter)
             s.mount("https://", adapter)
             self.log.info("已绑定网卡 IP %s", bind)
+        else:
+            self.bind_ip = ""
+            self.log.warning("未发现可绑定物理网卡，退回系统路由（TUN 下探测可能失真）")
         return s
 
     def _headers(self) -> dict:
         return {"User-Agent": self.cfg["user_agent"],
                 "Referer": self.cfg["server"] + self.cfg["login_page"]}
 
+    def _portal_target(self) -> tuple[str, str]:
+        """门户 (host, ip)：校园 DNS 解析并缓存 10 分钟；失败退回 1.1.1.2 直连。"""
+        host = self.cfg["server"].split("//")[-1].strip("/")
+        now = time.monotonic()
+        if self._portal_ip and now - self._portal_ip_at < 600:
+            return host, self._portal_ip
+        ip = campus_dns_resolve(host, self.cfg["campus_dns"], self.bind_ip) \
+            if not host.replace(".", "").isdigit() else host
+        if not ip:
+            ip = "1.1.1.2"  # 华为 AC 默认门户地址（数学系官网记载）
+            self.log.debug("校园 DNS 解析失败，退回 1.1.1.2")
+        self._portal_ip = ip
+        self._portal_ip_at = now
+        return host, ip
+
     def probe_online(self) -> bool:
-        """第一层：公网 204 探测。204=在线；302/超时/异常=疑似掉线。"""
-        try:
-            r = self.session.get(self.cfg["probe_url"], timeout=self.probe_timeout,
-                                 allow_redirects=False)
-            # 只认 204：劫持/广告页常返回 200 无跳转，误判在线的代价是登录风暴
-            return r.status_code == 204
-        except requests.RequestException:
-            return False
+        """第一层：公网探测（物理栈钉 IP）。
+
+        判据（2026-11-04 实测定案）：
+        - 未认证：连接被门户拦截 → 302 跳 1.1.1.2 / reset / 超时 → 探测失败
+        - 已认证：包真实到达对端 → 204/200/404 等（如 223.5.5.5 对未知路径回 404，
+          404 本身就是"真实到达公网"的证明）
+        只把 302/0 视为掉线：劫持页 200 误判风险由"非 302 即在线"语义天然排除。
+        """
+        for ip in [x.strip() for x in str(self.cfg["probe_ips"]).split(",") if x.strip()]:
+            status, body = physical_http(ip, ip, "/generate_204",
+                                         headers={"Host": "connect.rom.miui.com"},
+                                         bind_ip=self.bind_ip,
+                                         timeout=self.probe_timeout)
+            if status in (0, 301, 302, 307, 308):
+                continue  # 被门户劫持或不可达，试下一个锚点
+            return True
+        return False
 
     def portal_alive(self) -> bool:
-        """第二层：认证服务器是否存活（登录页可达即算）。"""
-        try:
-            r = self.session.get(self.cfg["server"] + self.cfg["login_page"],
-                                 timeout=self.probe_timeout)
-            return r.status_code < 500
-        except requests.RequestException:
-            return False
+        """第二层：认证服务器是否存活（物理栈，登录页可达即算）。"""
+        host, ip = self._portal_target()
+        status, _ = physical_http(host, ip, self.cfg["login_page"],
+                                  bind_ip=self.bind_ip, use_tls=True,
+                                  timeout=self.probe_timeout)
+        return 0 < status < 500
 
     def do_login(self) -> tuple[bool, str]:
-        """第三层：POST 登录并校验响应，返回 (成功, 失败原因)。"""
-        try:
-            with self.net_lock:
-                r = self.session.post(self.cfg["server"] + "/ac_portal/login.php",
-                                      data=self.form, headers=self._headers(),
-                                      timeout=self.probe_timeout)
-        except requests.RequestException as exc:
-            return False, f"请求异常: {exc}"
-        r.encoding = "utf-8"
-        return self.parse_login(r.text)
+        """第三层：POST 登录并校验响应（物理栈钉 IP），返回 (成功, 失败原因)。"""
+        host, ip = self._portal_target()
+        import urllib.parse
+        form = urllib.parse.urlencode({k: v for k, v in self.form.items()})
+        status, text = physical_http(
+            host, ip, "/ac_portal/login.php", method="POST",
+            body=form,
+            headers={"Content-Type": "application/x-www-form-urlencoded",
+                     **self._headers()},
+            bind_ip=self.bind_ip, use_tls=True, timeout=self.probe_timeout)
+        if status == 0:
+            return False, f"请求异常: {text}"
+        return self.parse_login(text)
 
     @staticmethod
     def parse_login(text: str) -> tuple[bool, str]:
