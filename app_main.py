@@ -17,7 +17,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from keeper import (Keeper, load_config, ensure_config, setup_logging,  # noqa: E402
-                    acquire_single_instance, save_config)
+                    acquire_single_instance, save_config, LOG_FILE)
 
 
 class KeeperFacade:
@@ -95,6 +95,12 @@ def assemble(cfg):
     facade = KeeperFacade(keeper)
     panel_ref = {"win": None}
 
+    # 辅助窗口宿主：托盘"查流量/查看日志"与面板按钮共用同一实现
+    # （2026-11-04 用户反馈：托盘气泡常被 Win11 吞掉、记事本看日志体验差）
+    from shell.desk import Desk
+    desk = Desk()
+    desk.start()
+
     def panel_factory():
         # 单例面板：已开则置顶，不重复开窗（审查 P2-23）
         if panel_ref["win"] is not None:
@@ -106,7 +112,7 @@ def assemble(cfg):
         def _run():
             try:
                 from shell.app import Shell
-                win = Shell(facade)
+                win = Shell(facade, desk=desk)
                 panel_ref["win"] = win
                 win.mainloop()
             except Exception as exc:  # noqa: BLE001
@@ -118,7 +124,9 @@ def assemble(cfg):
     tray = None
     try:
         from keeper import Tray
-        tray = Tray(keeper, on_open_panel=panel_factory)
+        tray = Tray(keeper, on_open_panel=panel_factory,
+                    on_flux=lambda: desk.post("flux", kernel=keeper),
+                    on_log=lambda: desk.post("log", path=LOG_FILE))
     except Exception as exc:  # noqa: BLE001 缺 pystray/Pillow 时降级
         logging.getLogger("keeper").info("托盘不可用（%s），纯后台模式", exc)
 

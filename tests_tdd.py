@@ -321,5 +321,169 @@ def t9_probe_login_no_mutation():
 check("向导保存→就绪→可启动", t9_setup_facade_enables_startup)
 check("probe_login 一次性探针契约", t9_probe_login_no_mutation)
 
+print("== 循环10：辅助窗口宿主 Desk（托盘与面板共用同一实现）==")
+
+
+def _wait_for(pred, timeout=10.0, step=0.05):
+    """轮询等待条件成立；超时抛 AssertionError（供 UI 异步行为断言）。"""
+    import time
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if pred():
+            return True
+        time.sleep(step)
+    return False
+
+
+def t10_desk_flux_shows_dialog_with_kernel_data():
+    """Desk 收到查流量请求 → 弹出'流量信息'窗口，内容来自 kernel.fetch_flux。"""
+    from shell.desk import Desk
+
+    class FakeKernel:
+        def fetch_flux(self):
+            return {"已用流量": "1.2 GB", "剩余流量": "2.8 GB"}
+
+    desk = Desk()
+    desk.start()
+    try:
+        desk.post("flux", kernel=FakeKernel())
+        ok = _wait_for(lambda: desk.flux_window is not None
+                       and desk.flux_window.has_result())
+        assert ok, "查流量后应出现流量信息窗口"
+        text = desk.flux_window.content()
+        assert "流量信息" in desk.flux_window.title(), desk.flux_window.title()
+        assert "1.2 GB" in text, text
+    finally:
+        desk.stop()
+
+
+def t10_desk_log_window_shows_tail():
+    """Desk 收到查看日志请求 → 打开日志窗，展示日志尾部若干行。"""
+    import tempfile
+    from shell.desk import Desk
+
+    tmp = Path(tempfile.mkdtemp()) / "keeper.log"
+    tmp.write_text("\n".join(f"line{i}" for i in range(1000)), encoding="utf-8")
+
+    desk = Desk()
+    desk.start()
+    try:
+        desk.post("log", path=tmp)
+        ok = _wait_for(lambda: desk.log_window is not None)
+        assert ok, "查看日志应打开日志窗"
+        text = desk.log_window.content()
+        assert "line999" in text, text
+        assert "line500" not in text, "只应显示尾部若干行"
+    finally:
+        desk.stop()
+
+
+def t10_desk_flux_failure_shows_error():
+    """查流量抛异常 → 窗口里给出错误文案，不静默失败。"""
+    from shell.desk import Desk
+
+    class BoomKernel:
+        def fetch_flux(self):
+            raise RuntimeError("门户不可达")
+
+    desk = Desk()
+    desk.start()
+    try:
+        desk.post("flux", kernel=BoomKernel())
+        ok = _wait_for(lambda: desk.flux_window is not None
+                       and desk.flux_window.has_result())
+        assert ok, "查流量失败也应给用户一个窗口"
+        assert "门户不可达" in desk.flux_window.content(), desk.flux_window.content()
+    finally:
+        desk.stop()
+
+
+check("Desk 查流量→流量信息窗口", t10_desk_flux_shows_dialog_with_kernel_data)
+check("Desk 查看日志→日志窗（尾部）", t10_desk_log_window_shows_tail)
+check("Desk 查流量失败→错误可见", t10_desk_flux_failure_shows_error)
+
+print("== 循环11：托盘动作与面板共用同一入口 ==")
+
+
+def t11_tray_flux_and_log_use_injected_callbacks():
+    """托盘'查流量/查看日志'必须走注入的回调（不再自弹气泡/拉记事本）。"""
+    from keeper import DEFAULTS, Keeper, Tray
+    cfg = dict(DEFAULTS)
+    cfg.update({"username": "smoke", "password": "smoke"})
+    k = Keeper(cfg)
+    seen = []
+    tray = Tray(k, on_open_panel=lambda: None,
+                on_flux=lambda: seen.append("flux"),
+                on_log=lambda: seen.append("log"))
+    labels = {str(getattr(it, "text", it)): it for it in tray.icon.menu}
+    for want, expect in (("查流量", "flux"), ("查看日志", "log")):
+        item = next(it for lab, it in labels.items() if want in lab)
+        item(None)  # pystray 公共激活接口：__call__(icon) → action(icon, item)
+        assert expect in seen, f"{want} 应触发 {expect} 回调，实际 {seen}"
+    tray.icon.stop()
+
+
+def t11_tray_flux_does_not_fetch_itself():
+    """托盘不再自己发气泡：fetch_flux 由宿主统一调用（托盘内不应触发网络请求）。"""
+    from keeper import DEFAULTS, Keeper, Tray
+    cfg = dict(DEFAULTS)
+    cfg.update({"username": "smoke", "password": "smoke"})
+    k = Keeper(cfg)
+
+    def boom():
+        raise AssertionError("托盘不应直接查流量")
+
+    k.fetch_flux = boom
+    tray = Tray(k, on_open_panel=lambda: None,
+                on_flux=lambda: None, on_log=lambda: None)
+    item = next(it for it in tray.icon.menu if "查流量" in str(getattr(it, "text", it)))
+    item(None)   # 不应抛错
+    tray.icon.stop()
+
+
+def t11_panel_flux_button_uses_same_desk():
+    """面板'查流量'按钮与托盘走同一个 Desk（界面一致的唯一来源）。"""
+    import shell.app as app_mod
+    from shell.app import Shell
+    from shell.desk import Desk
+
+    class FakeKernel:
+        needs_setup = False
+
+        def snapshot(self):
+            return {"state": "online", "detail": "", "interval": 3, "reject_remaining": 0}
+
+        def fetch_flux(self):
+            return {"已用流量": "3.4 GB"}
+
+        def force_reconnect(self): ...
+        def on_change(self, cb): ...
+        def save_credentials(self, *a): ...
+        def test_credentials(self, *a):
+            return True, "ok"
+
+    desk = Desk()
+    desk.start()
+    win = None
+    try:
+        win = Shell(FakeKernel(), desk=desk)
+        win._on_flux()
+        ok = _wait_for(lambda: desk.flux_window is not None
+                       and desk.flux_window.has_result())
+        assert ok, "面板查流量应通过 Desk 弹出窗口"
+        assert "3.4 GB" in desk.flux_window.content(), desk.flux_window.content()
+    finally:
+        if win is not None:
+            try:
+                win.destroy()
+            except Exception:  # noqa: BLE001
+                pass
+        desk.stop()
+
+
+check("托盘动作走注入回调", t11_tray_flux_and_log_use_injected_callbacks)
+check("托盘不自行查流量", t11_tray_flux_does_not_fetch_itself)
+check("面板与托盘共用 Desk", t11_panel_flux_button_uses_same_desk)
+
 print(f"\n结果: PASS={len(PASS)} FAIL={len(FAIL)}")
 sys.exit(1 if FAIL else 0)

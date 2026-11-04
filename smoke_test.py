@@ -49,7 +49,7 @@ k2 = m.Keeper.__new__(m.Keeper)
 k2.cfg = dict(m.DEFAULTS)
 k2.log = m.logging.getLogger("smoke")
 k2.state = "starting"; k2.state_detail = ""
-k2.on_state = None
+k2.on_state = None; k2.state_listeners = []
 k2.interval = 3.0; k2.probe_timeout = 3.0
 k2.reject_backoff = 600.0; k2.portal_down_wait = 30.0
 k2.transient_backoff = 30.0
@@ -71,7 +71,7 @@ assert k2.state == "rejected" and k2.reject_until > _t.monotonic()
 k3 = m.Keeper.__new__(m.Keeper)
 k3.cfg = dict(m.DEFAULTS)
 k3.log = m.logging.getLogger("smoke")
-k3.state = "starting"; k3.state_detail = ""; k3.on_state = None
+k3.state = "starting"; k3.state_detail = ""; k3.on_state = None; k3.state_listeners = []
 k3.interval = 3.0; k3.probe_timeout = 3.0
 k3.reject_backoff = 600.0; k3.transient_backoff = 30.0; k3.portal_down_wait = 30.0
 k3.reject_until = 0.0; k3.suspect = 0; k3.transient_streak = 0; k3.extra_wait = 0.0

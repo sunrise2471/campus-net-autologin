@@ -14,3 +14,6 @@ dist/
 build/
 *.spec
 pyi.log
+
+# 安全扫描器缓存
+.mimosa/

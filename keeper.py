@@ -812,9 +812,15 @@ def _make_icon(rgb):
 
 
 class Tray:
-    """系统托盘：状态颜色 + 六项菜单。pystray/Pillow 缺失时自动降级纯后台。"""
+    """系统托盘：状态颜色 + 六项菜单。pystray/Pillow 缺失时自动降级纯后台。
 
-    def __init__(self, keeper: Keeper, on_open_panel=None) -> None:
+    查流量/查看日志为注入回调（on_flux/on_log）：动作的展示统一由 shell.Desk
+    完成（与面板同一实现）。2026-11-04 实测：托盘直接弹 pystray 气泡在
+    Win11 常被专注助手静默吞掉、直开记事本体验差，故不再在托盘内自理。
+    """
+
+    def __init__(self, keeper: Keeper, on_open_panel=None,
+                 on_flux=None, on_log=None) -> None:
         import pystray
 
         self.keeper = keeper
@@ -825,9 +831,9 @@ class Tray:
             items.append(pystray.MenuItem(
                 "打开面板", lambda ic, it: on_open_panel()))
         items += [
-            pystray.MenuItem("查流量", self.on_flux),
+            pystray.MenuItem("查流量", self._wrap(on_flux)),
             pystray.MenuItem("打开认证页", self.on_portal),
-            pystray.MenuItem("查看日志", self.on_log),
+            pystray.MenuItem("查看日志", self._wrap(on_log)),
             pystray.MenuItem("开机自启", self.on_autostart,
                              checked=lambda item: _autostart_is_enabled()),
             pystray.MenuItem("退出", self.on_exit),
@@ -838,6 +844,16 @@ class Tray:
             "campus-net-autologin",
             menu=pystray.Menu(*items),
         )
+
+    @staticmethod
+    def _wrap(cb):
+        """注入回调 → pystray 动作；未注入时点了只记日志，不静默。"""
+        def action(icon, item):
+            if cb is None:
+                logging.getLogger("keeper").info("该动作未接入宿主（无面板环境）")
+                return
+            cb()
+        return action
 
     def refresh(self) -> None:
         """状态回调：换图标颜色 + 更新悬停文字。"""
@@ -852,31 +868,8 @@ class Tray:
     def on_force(self, icon, item) -> None:
         self.keeper.force_evt.set()
 
-    def on_flux(self, icon, item) -> None:
-        threading.Thread(target=self._flux_task, daemon=True).start()
-
-    def _flux_task(self) -> None:
-        data = self.keeper.fetch_flux()
-        if not data:
-            data = {"提示": "未获取到数据（可能未登录或未填账号）"}
-        msg = "\n".join(f"{k}: {v}" for k, v in data.items())
-        self.keeper.log.info("流量信息: %s", msg.replace("\n", "; "))
-        try:
-            self.icon.notify(msg[:200], "campus-net-autologin 流量信息")
-        except Exception:  # noqa: BLE001 通知不可用则仅记录日志
-            pass
-
     def on_portal(self, icon, item) -> None:
         webbrowser.open(self.keeper.cfg["server"])
-
-    def on_log(self, icon, item) -> None:
-        try:
-            if os.name == "nt":
-                os.startfile(LOG_FILE)  # noqa: S606 固定常量路径
-            else:
-                webbrowser.open(LOG_FILE.as_uri())
-        except OSError as exc:
-            self.keeper.log.warning("无法打开日志: %s", exc)
 
     def on_autostart(self, icon, item) -> None:
         """开机自启开关：schtasks 优先，权限被拒时自动落启动文件夹（实测路径）。"""

@@ -13,9 +13,9 @@ from __future__ import annotations
 import sys
 import tkinter as tk
 from tkinter import messagebox, ttk
-from pathlib import Path
 
 from .kernel_api import STATE_COLORS, STATE_LABELS  # noqa: E402
+from .keeper_paths import LOG_FILE as keeper_log_path  # noqa: E402
 
 # ---- 工业仪表调色板（暗色默认，CSS 变量式集中定义） ----
 BG = "#14161a"          # 底色：近黑，带一点冷
@@ -33,9 +33,10 @@ DISPLAY_SMALL = ("Microsoft YaHei UI", 9)
 class Shell(tk.Tk):
     """主窗口：状态仪表 + 操作区 + 设置表单（隐藏式）。"""
 
-    def __init__(self, kernel) -> None:
+    def __init__(self, kernel, desk=None) -> None:
         super().__init__()
         self.kernel = kernel
+        self.desk = desk
         self._last_state = None
         self.title("campus-net-autologin")
         self.configure(bg=BG)
@@ -169,6 +170,10 @@ class Shell(tk.Tk):
         self.kernel.force_reconnect()
 
     def _on_flux(self):
+        if self.desk is not None:
+            # 与托盘同一实现（Desk 独立 Tk 线程，取数不阻塞面板）
+            self.desk.post("flux", kernel=self.kernel)
+            return
         data = self.kernel.fetch_flux()
         text = "\n".join(f"{k}：{v}" for k, v in data.items())
         messagebox.showinfo("流量信息", text, parent=self)
@@ -196,7 +201,10 @@ class Shell(tk.Tk):
         messagebox.showinfo("已保存", (msg or "凭据校验通过") + extra, parent=self)
 
     def _on_log(self):
-        log = Path(__file__).resolve().parent.parent / "keeper.log"
+        if self.desk is not None:
+            self.desk.post("log", path=keeper_log_path())
+            return
+        log = keeper_log_path()
         try:
             import os
             if os.name == "nt":
