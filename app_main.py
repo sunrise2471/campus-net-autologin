@@ -239,8 +239,31 @@ def _effective_config():
     return cfg, bool(user and cfg.get("password"))
 
 
+def _crash_hook(exc_type, exc, tb) -> None:
+    """pythonw 无控制台：进程级未捕获异常必须落盘，否则像 2026-11-05 夜间
+    守护静默死亡一样零痕迹、无从尸检。"""
+    logging.getLogger("keeper").error(
+        "进程未捕获异常退出: %s: %s", exc_type.__name__, exc,
+        exc_info=(exc_type, exc, tb))
+
+
+def _thread_crash_hook(args) -> None:
+    if args.exc_type is SystemExit:
+        return
+    logging.getLogger("keeper").error(
+        "线程 %s 未捕获异常: %s: %s", getattr(args.thread, "name", "?"),
+        args.exc_type.__name__, args.exc_value,
+        exc_info=(args.exc_type, args.exc_value, args.exc_traceback))
+
+
+def _install_crash_hooks() -> None:
+    sys.excepthook = _crash_hook
+    threading.excepthook = _thread_crash_hook
+
+
 def main() -> None:
     setup_logging()
+    _install_crash_hooks()
     log = logging.getLogger("keeper")
     if not acquire_single_instance():
         log.error("已有实例在运行（keeper.lock 被占用），退出")

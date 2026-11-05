@@ -2294,6 +2294,72 @@ check("登录全局节流防风暴", t30_login_throttle_under_flap)
 check("冻结闸门连续在线自愈", t30_freeze_gate_releases_on_stable_online)
 check("被拒原因不被 portal_down 抹掉", t30_reject_reason_survives_portal_down)
 
+print("== 循环31：进程尸检 + 夜间抖动降速 ==")
+
+
+def t31_probe_flap_does_not_reset_transient_streak():
+    """夜间实测（00:00-06:32 抖动 6.5h、冻结 5 次）根因：probe 单次抖回在线
+    就清瞬态连击计数 → 长退避永远升不起来 → 整夜短节流轰炸登录。
+    单次在线可能是抖动假信号；连续 3 次在线（环境稳定）才配清零。"""
+    import keeper as _k
+    k = _k.Keeper(_cfg())
+    k.transient_streak = 4          # 已连击 4 次，下一次瞬态拒绝将升长退避
+    logins = []
+    k.do_login = lambda: logins.append(1) or (False, "Task 'NOAUTH:*' not taken")
+    k.probe_online = lambda: False
+    k.portal_alive = lambda: True
+    k._last_login_at = 0.0
+    k.tick()                        # 被拒 → streak=5 → 600s 长退避
+    assert k.transient_streak == 5
+    k.reject_until = 0.0
+    k.probe_online = lambda: True   # probe 单次抖回在线（假信号）
+    k.tick()
+    assert k.transient_streak == 5, f"单次在线不得清瞬态连击，实际 {k.transient_streak}"
+    k.probe_online = lambda: False
+    k.reject_until = 0.0
+    k._last_login_at = 0.0
+    k.tick()                        # 再被拒：streak 已是 5，保持长退避压制
+    assert k.transient_streak >= 5
+
+
+def t31_uncaught_exceptions_leave_autopsy():
+    """pythonw 无控制台：进程/线程未捕获异常必须落盘 keeper.log，
+    否则像 06:32 后的静默死亡一样零痕迹、无从尸检。"""
+    import app_main
+    from unittest.mock import patch
+    records = []
+    with patch("keeper.LOG_FILE", Path(tempfile.mkdtemp()) / "keeper.log"):
+        import logging as _lg
+        h = _lg.FileHandler(Path(tempfile.mkdtemp()) / "audit.log", encoding="utf-8")
+        lg = _lg.getLogger("keeper")
+        old_handlers = lg.handlers[:]
+        lg.handlers = [h]
+        try:
+            app_main._install_crash_hooks()
+            import threading
+            try:
+                raise RuntimeError("尸检测试-主线程")
+            except RuntimeError as exc:
+                app_main._crash_hook(type(exc), exc, exc.__traceback__)
+            import threading
+            from types import SimpleNamespace
+            try:
+                raise ValueError("尸检测试-子线程")
+            except ValueError as exc:
+                app_main._thread_crash_hook(SimpleNamespace(
+                    exc_type=type(exc), exc_value=exc, exc_traceback=exc.__traceback__,
+                    thread=threading.current_thread()))
+            h.flush()
+            text = Path(h.baseFilename).read_text(encoding="utf-8")
+        finally:
+            lg.handlers = old_handlers
+            app_main._install_crash_hooks()   # 恢复真实钩子
+    assert "尸检测试-主线程" in text and "尸检测试-子线程" in text, text[-300:]
+
+
+check("probe 抖动不清瞬态连击", t31_probe_flap_does_not_reset_transient_streak)
+check("进程崩溃留尸检日志", t31_uncaught_exceptions_leave_autopsy)
+
 print(f"\n结果: PASS={len(PASS)} FAIL={len(FAIL)} SKIP={len(SKIP)}"
       + ("（真实门户项未启用）" if not LIVE and SKIP else ""))
 sys.exit(1 if FAIL else 0)

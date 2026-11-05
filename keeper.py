@@ -1139,8 +1139,13 @@ class Keeper:
                 self.probe_l2_restricted()
             self.reject_until = 0.0
             self.suspect = 0
-            self.transient_streak = 0
             self.extra_wait = 0.0
+            # 抖动环境（2026-11-05 夜间实测 00:00-06:32 抖动 6.5h、冻结 5 次）：
+            # 单次 probe 在线可能是抖动假信号，不清瞬态连击——连续 3 次在线
+            # （环境稳定）才清，否则抖动期 streak 永远升不到长退避，
+            # 整夜 30s 短节流轰炸登录 → 门户反复冻结。
+            if self._probe_online_streak >= 3:
+                self.transient_streak = 0
             return
         self._probe_online_streak = 0
         if not self.portal_alive():
