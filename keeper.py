@@ -693,6 +693,11 @@ def _already_online(msg: str) -> bool:
 class Keeper:
     """三层探测 + 自动登录 + 恢复联动的常驻守护。"""
 
+    # 登录全局最小间隔（秒）：probe 抖回「在线」会清零退避（自愈语义），
+    # 但也会绕过所有退避立即重登——2026-11-05 02:44-02:50 风暴实测根因。
+    # 无论退避怎么抖，两次登录尝试至少间隔 30 秒。
+    LOGIN_MIN_INTERVAL = 30.0
+
     def __init__(self, cfg: dict) -> None:
         self.cfg = cfg
         self.log = logging.getLogger("keeper")
@@ -707,6 +712,9 @@ class Keeper:
         self._portal_port = 0    # 带端口门户的连接端口（_server_target 解析，P1-3）
         self._bind_retry_at = 0.0   # 上次物理源重发现时刻（portal_down 节流，P2-8）
         self._frozen_until = 0.0    # 门户限频冻结闸门（probe 恢复不清除，风暴封堵）
+        self._last_login_at = 0.0   # 上次登录尝试时刻（全局最小间隔，LOGIN_MIN_INTERVAL）
+        self._probe_online_streak = 0   # probe 连续在线次数（冻结闸门自愈判据）
+        self._reject_reason = ""    # 最近一次被拒原因（与状态解耦，portal_down 不再抹掉）
         self.extra_wait = 0.0
         self.state = "starting"
         self.state_detail = ""
@@ -1097,7 +1105,7 @@ class Keeper:
         if self.state == "online":
             return "在线"
         if self.state == "rejected":
-            return f"登录被拒：{self.state_detail}（退避中）"
+            return f"登录被拒：{self._reject_reason}（退避中）"
         if self.state == "portal_down":
             return f"认证服务器不可达，{int(self.portal_down_wait)}秒后重试"
         if self.state == "starting":
@@ -1118,6 +1126,12 @@ class Keeper:
             # L1 通 ≠ 完全在线：出口 DPI 可能拦大众站（2026-11-04 实测）。
             # 受限是"观察态"：状态仍 online（认证没掉），仅日志留痕，绝不自动干预。
             self.set_state("online")  # 网络自愈时也须点亮（审查 P0-4：原缺此句致卡红）
+            # 冻结闸门自愈（2026-11-05 实战）：用户手动登录/网络真恢复后
+            # probe 连续 3 次在线，闸门自动解除，守护不再压着装死。
+            self._probe_online_streak += 1
+            if self._frozen_until and self._probe_online_streak >= 3:
+                self._frozen_until = 0.0
+                self.log.info("探测连续 3 次在线，冻结闸门解除")
             # L2 节流（trouble-maker P1-5）：每 tick 都 TLS 握手 baidu 既刷爆
             # 轮转日志，又高频撞 DPI 黑名单——在线期 60 秒一探足够。
             if time.monotonic() - self._l2_at >= L2_PROBE_S:
@@ -1128,6 +1142,7 @@ class Keeper:
             self.transient_streak = 0
             self.extra_wait = 0.0
             return
+        self._probe_online_streak = 0
         if not self.portal_alive():
             self.set_state("portal_down")
             self.extra_wait = self.portal_down_wait
@@ -1149,10 +1164,15 @@ class Keeper:
                         self._portal_ip_at = 0.0
             return
         if time.monotonic() < max(self.reject_until, self._frozen_until):
-            # 退避期间保留被拒原因（trouble-maker P1-8：detail 默认 "" 会把
-            # "密码错误/额度用尽"覆写消失，用户错过唯一一次原因展示）
-            self.set_state("rejected", self.state_detail)
+            # 退避期间展示最近被拒原因（原因存 _reject_reason，与状态解耦：
+            # portal_down 等迁移不会再把它抹空，P1-8 原意真正落地）
+            self.set_state("rejected", self._reject_reason)
             return
+        if time.monotonic() - self._last_login_at < self.LOGIN_MIN_INTERVAL:
+            # 登录全局节流：probe 抖动清零退避也拦（2026-11-05 风暴根因封堵）
+            self.set_state("rejected", self._reject_reason or "登录节流中（防风暴）")
+            return
+        self._last_login_at = time.monotonic()
         ok, msg = self.do_login()
         if ok:
             # 熔断：连续 3 次"登录成功但下一轮探测仍失败"说明判定链在骗我们，
@@ -1216,6 +1236,7 @@ class Keeper:
             detail += "（疑似门户不兼容：运行 python compat_check.py --detect <登录页样本> 判定，见 README「适用范围与异校适配」）"
         self.log.warning("登录被拒（%s退避 %s 秒）：%s",
                          "瞬态" if transient else "硬性", int(wait), detail)
+        self._reject_reason = detail   # 与状态解耦保留（portal_down 迁移不再抹掉）
         self.set_state("rejected", detail)
 
     def run(self) -> None:

@@ -2243,6 +2243,57 @@ def t29_desk_start_survives_no_display():
 check("clash 联动不吃环境代理", t29_clash_session_no_env_proxy)
 check("Desk 无桌面快速降级", t29_desk_start_survives_no_display)
 
+print("== 循环30：实战修复（登录节流 / 冻结闸门自愈 / 原因不丢）==")
+
+
+def t30_login_throttle_under_flap():
+    """probe 抖回「在线」会清退避——风暴根因。登录必须有全局最小间隔，
+    无论退避是否被清，30 秒内第二次尝试一律拦截。"""
+    import keeper as _k
+    k = _k.Keeper(_cfg())
+    logins = []
+    k.do_login = lambda: logins.append(1) or (True, "")
+    k.probe_online = lambda: False
+    k.portal_alive = lambda: True
+    k.tick()                       # 第一次：允许登录
+    assert logins, "首次登录应放行"
+    k.probe_online = lambda: True
+    k.tick()                       # 抖回在线清退避
+    k.probe_online = lambda: False
+    k.tick()                       # 又抖离线：距上次登录 <30s，必须被节流
+    assert len(logins) == 1, f"30 秒节流应拦截第二次登录，实际 {len(logins)} 次"
+
+
+def t30_freeze_gate_releases_on_stable_online():
+    """冻结闸门 600 秒一刀切曾让手动登录后的守护持续装死——
+    probe 连续 3 次在线说明会话真恢复了，闸门必须自动解除。"""
+    import time as _t
+    import keeper as _k
+    k = _k.Keeper(_cfg())
+    k._frozen_until = _t.monotonic() + 600
+    k.probe_online = lambda: True
+    k.tick(); k.tick()
+    assert k._frozen_until > 0, "不足 3 次不得解除"
+    k.tick()
+    assert k._frozen_until == 0.0, "连续 3 次在线应解除冻结闸门"
+
+
+def t30_reject_reason_survives_portal_down():
+    """portal_down 迁移曾把被拒原因抹空（set_state detail 默认 ""）——
+    退避期只见「登录被拒：（退避中）」看不见原因。原因须与状态解耦保留。"""
+    import keeper as _k
+    k = _k.Keeper(_cfg())
+    k.handle_rejection("E63032：密码错误，您还可以重试X次")
+    assert "密码错误" in k._reject_reason
+    k.set_state("portal_down")          # 不可达迁移（旧实现在此丢原因）
+    k.set_state("rejected", k._reject_reason)   # 退避期展示
+    assert "密码错误" in k.describe_state(), k.describe_state()
+
+
+check("登录全局节流防风暴", t30_login_throttle_under_flap)
+check("冻结闸门连续在线自愈", t30_freeze_gate_releases_on_stable_online)
+check("被拒原因不被 portal_down 抹掉", t30_reject_reason_survives_portal_down)
+
 print(f"\n结果: PASS={len(PASS)} FAIL={len(FAIL)} SKIP={len(SKIP)}"
       + ("（真实门户项未启用）" if not LIVE and SKIP else ""))
 sys.exit(1 if FAIL else 0)
