@@ -58,6 +58,9 @@ func Compose(cfgPath string) (*App, error) {
 		return nil, err
 	}
 	d := newDaemon(cfg, pl)
+	// 账号不符自动纠正（2026-12-09）：内核只负责「发现 + 退避窗口」，切账号
+	// 动作在这里异步单飞执行——回调在 Tick goroutine 上必须立即返回。
+	d.OnAccountMismatch = newAccountCorrector(&cfg, pl, d).Trigger
 	a := newAPI(&cfg, pl, d)
 	return &App{Cfg: cfg, Daemon: d, API: a, ManualLogin: a.Login}, nil
 }

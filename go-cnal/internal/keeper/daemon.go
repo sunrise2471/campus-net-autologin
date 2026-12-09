@@ -19,15 +19,24 @@ type Daemon struct {
 	ProbeOnline func() bool                       // L1 公网锚点（物理栈钉 IP）
 	PortalAlive func() bool                       // 门户可达
 	FetchFlux   func() (map[string]string, error) // L3 flux 真值（会话存活；err=未知不判死）
-	// SessionAlive L3' **会话级**存活（nil = 回落 FetchFlux）。
+	// SessionAlive L3' **会话级**真值（nil = 回落 FetchFlux）。
 	//
 	// 为什么要单独一条缝（2026-11-11 真机实证）：userflux 是**账号级**读数——
 	// 会话被门户释放后它仍回「帐号状态：正常 / 日流量额 4G」，于是判死链一直
 	// 认为"会话活着"，守护不会自动重登（实测：注销 v4 后 online_check 已是
 	// online:0，守护仍报在线，直到手动 /login 才回来）。
 	// online_check 是会话级读数（按请求源地址认客户端），且**无凭据**。
-	// 返回 (alive, err)：err != nil = 未知，不推进判死。
-	SessionAlive func() (bool, error)
+	// 返回 (state, err)：err != nil = 未知，不推进判死；state.Owner 门户报的
+	// 在线账号（2026-12-09 起随真值进内核，用于发现「在线账号不是配置账号」）。
+	SessionAlive func() (SessionState, error)
+	// ConfiguredAccount 当前配置账号（app 层注入；热切换后读到新值，内核
+	// 不读 ini）。空 = 未知，不判账号归属。
+	ConfiguredAccount func() string
+	// OnAccountMismatch 账号不符回调：门户在线账号非空且 != 配置账号时触发。
+	// 每个 mismatch 事件按 accountMismatchBackoff 退避最多触发一次；回调在
+	// Tick goroutine 上同步调用，**必须立即返回**（app 层自己异步单飞执行
+	// 切账号，别让多次门户往返卡住心跳）。nil = 只报状态并提示手动切换。
+	OnAccountMismatch func(onlineUser string)
 	// Login 重连登录缝（G4；nil = 未接线，离线拍只显示不动作）。
 	// 成功时返回门户响应原文（SESSION_FALSE 矛盾检测用），失败返回 err。
 	Login func() (string, error)
@@ -122,30 +131,42 @@ type Daemon struct {
 
 	transientStreak int // 连续瞬态错误次数（达 5 升级长退避）
 
-	lastLogin     time.Time   // 最近一次登录尝试时刻（LOGIN_MIN_INTERVAL 闸）
-	rejectUntil   time.Time   // 登录退避截止时刻
-	frozenUntil   time.Time   // 门户限频冻结闸截止（独立于退避，flux 复活不清除）
-	suspect       int         // 连续「登录成功但没修好」计数（熔断用）
-	sessFalse     int         // 「判死→重登答已在线」矛盾计数（flux 假阳性）
-	fluxOffUntil  time.Time   // flux 探针自停截止（矛盾超限后 3600s）
-	v6At          time.Time   // 上次 v6 观察时刻（60s 节流）
-	l2At          time.Time   // 上次 L2 观察时刻（60s 节流）
-	sessAt        time.Time   // 上次会话探针时刻（60s 节流）
-	sessRedAt     time.Time   // L1 红时会话核实时刻（10s 下限）
+	lastLogin    time.Time // 最近一次登录尝试时刻（LOGIN_MIN_INTERVAL 闸）
+	rejectUntil  time.Time // 登录退避截止时刻
+	frozenUntil  time.Time // 门户限频冻结闸截止（独立于退避，flux 复活不清除）
+	suspect      int       // 连续「登录成功但没修好」计数（熔断用）
+	sessFalse    int       // 「判死→重登答已在线」矛盾计数（flux 假阳性）
+	fluxOffUntil time.Time // flux 探针自停截止（矛盾超限后 3600s）
+	v6At         time.Time // 上次 v6 观察时刻（60s 节流）
+	l2At         time.Time // 上次 L2 观察时刻（60s 节流）
+	sessAt       time.Time // 上次会话探针时刻（60s 节流）
+	sessRedAt    time.Time // L1 红时会话核实时刻（10s 下限）
+	// sessNow 跨 goroutine 的「立即核实会话」请求（物理源变化/切账号后由
+	// HTTP/重发现 goroutine 置位，Tick 消费后复位）：源 IP 换了，旧源的
+	// 60s 节流与账号读数都不再成立。
+	sessNow atomic.Bool
+	// 账号归属（2026-12-09）：onlineUser 最近一次门户报的在线账号（"" =
+	// 不在线/未知）；acctMismatch 在线账号 != 配置账号。两者跨 goroutine 读
+	//（Health/Snapshot），走 mu；mismatchNextAt/mismatchTried 只有 Tick 写，
+	// 但在 observeSession 里与它们同锁更新。
+	onlineUser     string
+	acctMismatch   bool
+	mismatchNextAt time.Time // 下一次允许自动纠正修复的时刻（失败退避）
+	mismatchTried  int       // 已触发自动纠正的次数（状态文案诊断用）
 	// wasFreeWindow 上一拍的免认证窗口状态（边沿检测）：窗口刚结束的首拍
 	// 作废探针节流，立即核实会话——否则会误报在线最多 60 秒（2026-11-20）。
 	wasFreeWindow bool
-	sessRedKnown  bool        // L1 红时会话真值是否可得
-	sessRedAlive  bool        // L1 红时最近一次会话真值
-	userPathAt    time.Time   // 上次用户路径探测时刻（5s 节流）
+	sessRedKnown  bool      // L1 红时会话真值是否可得
+	sessRedAlive  bool      // L1 红时最近一次会话真值
+	userPathAt    time.Time // 上次用户路径探测时刻（5s 节流）
 	// userPathSince 本轮用户路径红起点（0 = 不在异常中）。混合纪律：跨
 	// goroutine 读者（fakeOnline）走锁；Tick 内读者（onlineDetail/userPathDetail）
 	// 裸读——勿把这些函数迁出 Tick goroutine（2026-11-22 修复项 2 起 mu 护住）。
 	// ≥5 分钟才上浮在线态互证附注（决议 B，见 daemon_probe.go）。
 	userPathSince time.Time
-	l2Restricted  bool        // 最近一次 L2 观察结果
-	l2WindowUntil time.Time   // L2 受限提示保留窗口（恢复后仍提示 2×周期）
-	l2Since       time.Time   // 本轮 L2 受限起点（0 = 不在受限中；锁纪律同 userPathSince）
+	l2Restricted  bool      // 最近一次 L2 观察结果
+	l2WindowUntil time.Time // L2 受限提示保留窗口（恢复后仍提示 2×周期）
+	l2Since       time.Time // 本轮 L2 受限起点（0 = 不在受限中；锁纪律同 userPathSince）
 	// dnsBroken 族：L2 同栈对照发现「校园 DNS 给不可用解析结果」的可见态
 	//（2026-11-22 复盘内因 1：campus_dns 返回假 IP → 钉假 IP TLS 必死 →
 	// 4.5h 假警报，与真·AC 拉黑混为一谈）。记账与 l2 族对称，锁纪律同上。
@@ -156,7 +177,7 @@ type Daemon struct {
 	// setState 清位——health.go 的 Reason 判定不再 Contains(detail,"锚点异常")
 	// 文本反推（文案即接口的脆弱反推，2026-11-22 复盘修复项 2 根治）。
 	l1RedSessionAlive bool
-	offlineStreak int         // L1 连续失败拍数（登录去抖；锚点绿即清零）
+	offlineStreak     int // L1 连续失败拍数（登录去抖；锚点绿即清零）
 	// 休眠观察（2026-11-21 决议 A；语义与阈值在 daemon_dormant.go）：portal_down
 	// 长期持续（蜂窝热点形态）时降频观察，不再每拍探测+每拍重选白烧。
 	portalDownSince time.Time // 本轮 portal_down 起点（Tick 同 goroutine 读写）
@@ -169,8 +190,8 @@ type Daemon struct {
 	fluxPollInterval time.Duration
 	fluxAt           time.Time // 上次为「流量视图」主动查询的时刻（10 分钟节流）
 	fluxQueriedAt    time.Time // 本轮任意来源拿到 flux 数据的时刻（复用，避免一拍两查）
-	fluxView   FluxUsageView
-	fluxWarner *fluxWarner
+	fluxView         FluxUsageView
+	fluxWarner       *fluxWarner
 	// fluxReset 作废流量视图的跨 goroutine 请求（切账号后旧读数不得续显）。
 	// fluxPending 外部实时快照交接槽（StoreFluxView 挂入，pollFlux 落账）。
 	// 两者都只把跨 goroutine 动作收进原子结构，清空/落账全在 Tick 做——
@@ -180,23 +201,6 @@ type Daemon struct {
 
 	sessMiss   int
 	freeStreak int
-}
-
-func NewDaemon(freeWindows string) *Daemon {
-	d := &Daemon{
-		FreeWindows:      ParseFreeWindows(freeWindows),
-		freeText:         freeWindows,
-		Now:              time.Now,
-		LocalMinute:      func() int { t := time.Now(); return t.Hour()*60 + t.Minute() },
-		marks:            DefaultResponseMarks(),
-		rejectBackoff:    defaultRejectBackoff,
-		transientBackoff: defaultTransientBackoff,
-		fluxPollInterval: defaultFluxPollInterval,
-		fluxWarner:       newFluxWarner(defaultFluxWarnAt, defaultFluxCriticalAt),
-		channelLastLogin:  map[string]time.Time{},
-	}
-	d.autoReconnect.Store(true) // Python DEFAULTS auto_reconnect=true
-	return d
 }
 
 // Tick 走一拍探测-判态循环（语义对齐 Python keeper.tick 探测层）。

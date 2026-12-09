@@ -24,9 +24,9 @@ func newFreeWindowEdgeDaemon(clk *time.Time, minute *int, alive *bool, sessCalls
 	d.ProbeOnline = func() bool { return true }
 	d.PortalAlive = func() bool { return true }
 	d.FetchFlux = func() (map[string]string, error) { return map[string]string{"用户名称": "u"}, nil }
-	d.SessionAlive = func() (bool, error) {
+	d.SessionAlive = func() (SessionState, error) {
 		*sessCalls++
-		return *alive, nil
+		return SessionState{Alive: *alive}, nil
 	}
 	d.Login = func() (string, error) {
 		*logins++

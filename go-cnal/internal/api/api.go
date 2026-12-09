@@ -21,10 +21,10 @@ import (
 // Snapshot 状态快照（契约字段：state/detail/label/color + 布尔扩展位 +
 // v6 四态）。v6_label 由装配层填（文案唯一出处在内核 keeper.V6Label）。
 type Snapshot struct {
-	State   string `json:"state"`
-	Detail  string `json:"detail"`
-	Label   string `json:"label"`
-	Color   string `json:"color"`
+	State  string `json:"state"`
+	Detail string `json:"detail"`
+	Label  string `json:"label"`
+	Color  string `json:"color"`
 	// MenuLine 托盘菜单行短文案（2026-11-22 修复项 4，单源渲染）：内核单处
 	// 生成（compose_api 填），菜单行吃短形态、tooltip/面板吃全量 Detail——
 	// Detail 全量进菜单行会把托盘菜单撑到几十字宽（11-22 用户点名）。
@@ -48,11 +48,15 @@ type Snapshot struct {
 	BindError     string `json:"bind_error,omitempty"`
 	// 双读数（2026-11-18）：认证读数（物理栈）+ 用户路径读数（系统栈）。
 	// 旧客户端读不到这些键（omitempty）；面板/托盘按需显示。
-	AuthState   string          `json:"auth_state,omitempty"`
-	UserPath    string          `json:"user_path,omitempty"`
-	Reason      string          `json:"reason,omitempty"`
-	ReasonLabel string          `json:"reason_label,omitempty"`
-	Action      string          `json:"action,omitempty"`
+	AuthState   string `json:"auth_state,omitempty"`
+	UserPath    string `json:"user_path,omitempty"`
+	Reason      string `json:"reason,omitempty"`
+	ReasonLabel string `json:"reason_label,omitempty"`
+	Action      string `json:"action,omitempty"`
+	// OnlineUser 门户 online_check 报的当前源在线账号（"" = 不在线/未知）。
+	// 2026-12-09 账号不符事故：守护必须把门户回报的 username 透出，面板才能
+	// 看到「在线的是谁」。omitempty：旧客户端读到的 JSON 形状不变。
+	OnlineUser string `json:"online_user,omitempty"`
 	// UnauthSources 其他物理网卡上「已连接但未认证」的源（只观察，不登录）。
 	// 多网卡下 Windows 联网指示取最差结果 → 黄叹号误报；面板据此把事实说清。
 	// 空 = 无旁路卡/全部已认证/无法判定（omitempty 保证旧客户端零影响）。

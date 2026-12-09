@@ -67,10 +67,13 @@ func (d *Daemon) Health() HealthView {
 		h.Auth = AuthOnline
 		h.Reason = "online"
 		// 结构化判定（2026-11-22 复盘修复项 2）：不再 Contains(detail,"锚点异常")
-		// 文本反推——改文案静默丢 Reason 的脆弱机制。优先级：fake_online
-		//（三读数组合，最需行动指引）> l1_red > l2_observed > dns_broken
-		//（l2 在前：受限保留窗口与 dns_broken 并存时，更严重的受限胜出）。
-		if d.fakeOnline() {
+		// 文本反推——改文案静默丢 Reason 的脆弱机制。优先级：account_mismatch
+		//（2026-12-09：在线账号不是配置账号，最该先纠正）> fake_online（三读数
+		// 组合，最需行动指引）> l1_red > l2_observed > dns_broken（l2 在前：
+		// 受限保留窗口与 dns_broken 并存时，更严重的受限胜出）。
+		if d.accountMismatchOn() {
+			h.Reason = "account_mismatch"
+		} else if d.fakeOnline() {
 			h.Reason = "fake_online"
 		} else if d.l1RedOn() {
 			h.Reason = "l1_red_session_alive"

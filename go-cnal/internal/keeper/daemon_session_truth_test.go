@@ -20,7 +20,7 @@ func TestL1RedSessionAliveDoesNotLogin(t *testing.T) {
 	d := NewDaemon("")
 	d.ProbeOnline = func() bool { return false }
 	d.PortalAlive = func() bool { return true }
-	d.SessionAlive = func() (bool, error) { return true, nil }
+	d.SessionAlive = func() (SessionState, error) { return SessionState{Alive: true}, nil }
 	d.Login = func() (string, error) { calls++; return "", nil }
 
 	for i := 0; i < 5; i++ {
@@ -44,7 +44,7 @@ func TestL1RedSessionDeadLoginsImmediately(t *testing.T) {
 	d := NewDaemon("")
 	d.ProbeOnline = func() bool { return false }
 	d.PortalAlive = func() bool { return true }
-	d.SessionAlive = func() (bool, error) { return false, nil }
+	d.SessionAlive = func() (SessionState, error) { return SessionState{}, nil }
 	d.Login = func() (string, error) { calls++; return "", nil }
 
 	d.Tick()
@@ -59,7 +59,7 @@ func TestL1RedSessionUnknownFallsBackToDebounce(t *testing.T) {
 	d := NewDaemon("")
 	d.ProbeOnline = func() bool { return false }
 	d.PortalAlive = func() bool { return true }
-	d.SessionAlive = func() (bool, error) { return false, errors.New("绑源解析门户失败") }
+	d.SessionAlive = func() (SessionState, error) { return SessionState{}, errors.New("绑源解析门户失败") }
 	d.Login = func() (string, error) { calls++; return "", nil }
 
 	d.Tick()
@@ -81,7 +81,7 @@ func TestL1RedSessionProbeThrottled(t *testing.T) {
 	d.Now = func() time.Time { return clk }
 	d.ProbeOnline = func() bool { return false }
 	d.PortalAlive = func() bool { return true }
-	d.SessionAlive = func() (bool, error) { probes++; return true, nil }
+	d.SessionAlive = func() (SessionState, error) { probes++; return SessionState{Alive: true}, nil }
 	d.Login = func() (string, error) { return "", nil }
 
 	d.Tick()
@@ -108,7 +108,7 @@ func TestL1RecoveryResetsRedSessionCache(t *testing.T) {
 	d.Now = func() time.Time { return clk }
 	d.ProbeOnline = func() bool { return up }
 	d.PortalAlive = func() bool { return true }
-	d.SessionAlive = func() (bool, error) { probes++; return true, nil }
+	d.SessionAlive = func() (SessionState, error) { probes++; return SessionState{Alive: true}, nil }
 	d.Login = func() (string, error) { return "", nil }
 
 	d.Tick() // 红：probe #1

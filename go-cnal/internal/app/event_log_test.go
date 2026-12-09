@@ -2,6 +2,7 @@ package app
 
 import (
 	"os"
+	"strings"
 	"testing"
 	"time"
 )
@@ -55,15 +56,34 @@ func TestAppendEventKeepsExistingLines(t *testing.T) {
 	}
 }
 
-func TestAppendEventRejectsNewlineInMessage(t *testing.T) {
+// 行为（2026-12-09）：门户错误原文带换行时不得丢掉整条事件——旧实现
+//「含换行一律拒绝」导致切账号失败无日志可查。清洗成单行写入，同时守住
+//「消息不能伪造新日志行」。
+func TestAppendEventSanitizesNewlineInMessage(t *testing.T) {
 	dir := t.TempDir()
 	path := dir + "/cnalw.log"
 	clock := func() time.Time { return time.Date(2026, 11, 12, 10, 0, 0, 0, time.UTC) }
-	if err := AppendEvent(path, clock, "第一行\n伪造的第二行"); err == nil {
-		t.Fatal("消息含换行必须拒绝（防日志注入伪造行）")
+	msg := "第一行\n伪造的第二行\r\n第三行\t带制表"
+	if err := AppendEvent(path, clock, msg); err != nil {
+		t.Fatalf("含换行的事件应清洗后写入，不应报错: %v", err)
 	}
 	b, err := os.ReadFile(path)
-	if err == nil && len(b) != 0 {
-		t.Fatalf("拒绝后不得写文件，实际 %q", string(b))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := string(b)
+	if strings.Count(got, "\n") != 1 || !strings.HasSuffix(got, "\n") {
+		t.Fatalf("事件必须是单行（仅结尾一个换行），实际 %q", got)
+	}
+	if !strings.HasPrefix(got, "2026-11-12 10:00:00 INFO ") {
+		t.Fatalf("行格式被破坏：%q", got)
+	}
+	for _, want := range []string{"第一行", "伪造的第二行", "第三行", "带制表"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("清洗不得丢内容，缺 %q：%q", want, got)
+		}
+	}
+	if strings.ContainsAny(strings.TrimSuffix(got, "\n"), "\r") {
+		t.Fatalf("不得残留回车符：%q", got)
 	}
 }

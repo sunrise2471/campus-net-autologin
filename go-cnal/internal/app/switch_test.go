@@ -296,6 +296,80 @@ func TestSwitchAccountReportsExtraV6ReleaseFailure(t *testing.T) {
 	}
 }
 
+// 行为（2026-11-23 双网卡复盘）：认证成功后要核对/释放本机其它物理 v4 源上
+// 的旧账号会话，并在回报里点名「哪个源被释放」；顺序在认证之后（先保住
+// 当前源连通性）、归属核对之前。
+func TestSwitchAccountReleasesOtherV4SourcesAfterAuth(t *testing.T) {
+	var seq []string
+	ops := opsFor(t, &seq, keeper.Outcome{V6: keeper.V6Sent}, "new", "new")
+	other := net.ParseIP("10.141.53.34")
+	ops.releaseV4Others = func(user string) []v4Session {
+		seq = append(seq, "release-v4-others:"+user)
+		return []v4Session{{Src: other, WasOnline: true, Owner: "old", Released: true}}
+	}
+	msg, err := switchAccount("new",
+		func(string) (string, error) { return "pw", nil },
+		func(string, string) error { return nil }, ops)
+	if err != nil {
+		t.Fatalf("切换应成功: %v", err)
+	}
+	want := []string{"release-v6", "release-v4", "auth", "release-v4-others:new", "inspect"}
+	if strings.Join(seq, ",") != strings.Join(want, ",") {
+		t.Errorf("其它 v4 源应在认证之后、核对之前处理；期望 %v，实际 %v", want, seq)
+	}
+	if !strings.Contains(msg, other.String()) || !strings.Contains(msg, "旧会话（old）已注销") {
+		t.Errorf("回报必须点名被释放的源，实际 %q", msg)
+	}
+}
+
+// 行为：认证失败时不扩面释放其它源（切换未完成，别把别的网卡也断掉），
+// 但当前源的旧会话已在认证前注销，仍要提醒可能离线。
+func TestSwitchAccountSkipsOtherV4ReleaseWhenAuthFails(t *testing.T) {
+	var seq []string
+	ops := opsFor(t, &seq, keeper.Outcome{V6: keeper.V6Sent}, "new", "new")
+	ops.authenticate = func() (keeper.Outcome, error) {
+		seq = append(seq, "auth")
+		return keeper.Outcome{}, errors.New("登录未受理: 用户被冻结")
+	}
+	called := false
+	ops.releaseV4Others = func(string) []v4Session { called = true; return nil }
+	msg, err := switchAccount("new",
+		func(string) (string, error) { return "pw", nil },
+		func(string, string) error { return nil }, ops)
+	if err != nil {
+		t.Fatalf("凭据已落地，认证失败不该让切换报错: %v", err)
+	}
+	if called {
+		t.Error("认证失败时不得扩面释放其它源")
+	}
+	if !strings.Contains(msg, "可能离线") {
+		t.Errorf("当前源已注销而认证失败必须提醒可能离线，实际 %q", msg)
+	}
+}
+
+// 行为：其它源会话注销失败 / 归属核对失败 → 必须如实写进回报，不能吞掉。
+func TestSwitchAccountReportsOtherV4SourceFailures(t *testing.T) {
+	var seq []string
+	ops := opsFor(t, &seq, keeper.Outcome{V6: keeper.V6Sent}, "new", "new")
+	badLogout := net.ParseIP("10.141.53.34")
+	unsure := net.ParseIP("192.168.1.20")
+	ops.releaseV4Others = func(string) []v4Session {
+		return []v4Session{
+			{Src: badLogout, WasOnline: true, Owner: "old", Err: errors.New("logout 超时")},
+			{Src: unsure, Err: errors.New("绑源解析门户失败")},
+		}
+	}
+	msg, _ := switchAccount("new",
+		func(string) (string, error) { return "pw", nil },
+		func(string, string) error { return nil }, ops)
+	if !strings.Contains(msg, badLogout.String()) || !strings.Contains(msg, "未能注销") {
+		t.Errorf("注销失败必须点名源，实际 %q", msg)
+	}
+	if !strings.Contains(msg, unsure.String()) || !strings.Contains(msg, "未能核对") {
+		t.Errorf("核对失败必须点名源，实际 %q", msg)
+	}
+}
+
 // 行为：额外 v6 重绑失败 → 切换本身仍成功（凭据已落地），但必须如实说哪个
 // 地址没绑上，不能吞掉。
 func TestSwitchAccountReportsExtraV6BindFailure(t *testing.T) {

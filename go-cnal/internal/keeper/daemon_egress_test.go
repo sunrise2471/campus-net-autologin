@@ -223,7 +223,7 @@ func TestReplayIncidentNoLoginWhileEgressInvalid(t *testing.T) {
 		}
 		return EgressHealth{Valid: true}
 	}
-	d.SessionAlive = func() (bool, error) { return sessionAlive, nil }
+	d.SessionAlive = func() (SessionState, error) { return SessionState{Alive: sessionAlive}, nil }
 	d.OnEgressInvalid = func() { reselect++ }
 	d.Login = func() (string, error) { calls++; return "", nil }
 

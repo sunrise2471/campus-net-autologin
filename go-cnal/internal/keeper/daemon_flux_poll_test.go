@@ -16,7 +16,7 @@ func fluxTestDaemon(t *testing.T) (*Daemon, *time.Time) {
 	d.Now = func() time.Time { return clk }
 	d.ProbeOnline = func() bool { return true }
 	d.PortalAlive = func() bool { return true }
-	d.SessionAlive = func() (bool, error) { return true, nil }
+	d.SessionAlive = func() (SessionState, error) { return SessionState{Alive: true}, nil }
 	return d, &clk
 }
 

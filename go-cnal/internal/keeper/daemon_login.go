@@ -41,8 +41,11 @@ func (d *Daemon) loginSucceeded(now time.Time, resp string, wasDead bool) {
 			d.sessFalse = 0
 		}
 		if d.SessionAlive != nil {
-			a, aerr := d.SessionAlive()
-			if aerr == nil && a {
+			st, aerr := d.SessionAlive()
+			if aerr == nil && st.Alive {
+				// 会话真值（含归属）：账号不符由 observeSession 统一判定并
+				// 触发自动纠正（2026-12-09：判活不等于「这个账号」活着）。
+				d.observeSession(now, st)
 				// flux 撒谎型：IP 级真值确认本 IP 会话活着——清判死回在线。
 				// 清账口径与 probeSessionOnce 活分支一致（trouble-maker P2-2）：
 				// 复核即真值，L1 红缓存一并作废，退避/瞬态连击清零。
@@ -53,7 +56,11 @@ func (d *Daemon) loginSucceeded(now time.Time, resp string, wasDead bool) {
 				d.rejectUntil = time.Time{}
 				d.transientStreak = 0
 				d.invalidateSessionCache()
-				d.setState(StateOnline, "门户答已在线，online_check 复核本 IP 会话在线")
+				if mm := d.accountMismatchDetail(); mm != "" {
+					d.setState(StateOnline, mm)
+				} else {
+					d.setState(StateOnline, "门户答已在线，online_check 复核本 IP 会话在线")
+				}
 				return
 			}
 			if aerr != nil {
@@ -62,6 +69,8 @@ func (d *Daemon) loginSucceeded(now time.Time, resp string, wasDead bool) {
 				d.setState(StateRejected, "门户答已在线，online_check 复核不可得——保持观察，下拍重问")
 				return
 			}
+			// 复核死：清掉上一轮的账号读数（本 IP 已无会话）。
+			d.observeSession(now, st)
 			// 账号绑别处型：本 IP 仍未恢复。保持判死（t37 下一拍继续），矛盾
 			// 循环由 suspect 熔断截断——退避期正是面板切账号/注销别处会话的
 			// 人工窗口。

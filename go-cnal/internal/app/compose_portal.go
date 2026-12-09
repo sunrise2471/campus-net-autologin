@@ -74,6 +74,10 @@ type plumbing struct {
 	sourceStaleFired bool
 	// picker 门户可达性选源器（自动发现路径才有；钉源/注入时为 nil）。
 	picker *netstack.SourcePicker
+	// onSourceChanged 物理 v4 源变化后的通知（守护据此立即重核会话归属，
+	// 2026-12-09 残留会话事故：源换了仍按旧源读数报状态）。newDaemon 在 Tick
+	// 启动前接线；nil = 无守护（测试替身/早期装配）。
+	onSourceChanged func()
 }
 
 // portalProbe 探测「从某物理源能不能到达门户」。默认走真探测（netstack 包）；
@@ -349,6 +353,9 @@ func (p *plumbing) applyV4(ip net.IP) {
 	p.login.SetSource(ip)
 	p.tlsProbe.SetSource(ip)
 	p.pt.invalidate() // 换网后门户 IP 可能变，强制下次重新解析
+	if p.onSourceChanged != nil {
+		p.onSourceChanged() // 新源上的会话归属必须立刻重核（不等 60s 节流）
+	}
 }
 
 // rebindInjectedSources 安卓注入源变更后重新绑定：Kotlin 换 WiFi 重新注入

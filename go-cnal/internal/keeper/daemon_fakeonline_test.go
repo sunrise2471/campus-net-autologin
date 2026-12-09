@@ -18,7 +18,7 @@ func newFakeOnlineDaemon(clk *time.Time, userPathOK bool) *Daemon {
 	d.Now = func() time.Time { return *clk }
 	d.ProbeOnline = func() bool { return false }               // 锚点红
 	d.PortalAlive = func() bool { return true }                // 门户受理
-	d.SessionAlive = func() (bool, error) { return true, nil } // 会话绿
+	d.SessionAlive = func() (SessionState, error) { return SessionState{Alive: true}, nil } // 会话绿
 	d.UserPath = func() PathReading {
 		return PathReading{OK: userPathOK, Known: true, Detail: "系统栈锚点超时"}
 	}
