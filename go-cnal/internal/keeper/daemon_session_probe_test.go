@@ -33,7 +33,7 @@ func TestSessionProbeTrustsOnlineCheckOverFlux(t *testing.T) {
 		return map[string]string{"用户名称": "u", "当天流量": "603.281M"}, nil
 	}
 	// 会话级读数：已释放
-	d.SessionAlive = func() (bool, error) { return false, nil }
+	d.SessionAlive = func() (SessionState, error) { return SessionState{}, nil }
 
 	d.Tick() // 第一拍就应判死（不再等第二拍/60s）
 	if !d.SessionDead {
@@ -52,7 +52,7 @@ func TestSessionProbeAliveClearsDeadRegardlessOfFlux(t *testing.T) {
 	d.ProbeOnline = func() bool { return true }
 	d.PortalAlive = func() bool { return true }
 	d.FetchFlux = func() (map[string]string, error) { return map[string]string{}, nil }
-	d.SessionAlive = func() (bool, error) { return true, nil }
+	d.SessionAlive = func() (SessionState, error) { return SessionState{Alive: true}, nil }
 	d.setSessionDead(true) // 前置：已判死
 
 	d.Tick()
@@ -72,7 +72,7 @@ func TestSessionProbeErrorNotCounted(t *testing.T) {
 	d.Now = func() time.Time { return clk }
 	d.ProbeOnline = func() bool { return true }
 	d.PortalAlive = func() bool { return true }
-	d.SessionAlive = func() (bool, error) { return false, errors.New("门户不可达") }
+	d.SessionAlive = func() (SessionState, error) { return SessionState{}, errors.New("门户不可达") }
 
 	d.Tick()
 	clk = clk.Add(61 * time.Second)

@@ -42,6 +42,15 @@ func (d *Daemon) StateForUI() string {
 	return d.State
 }
 
+// OnlineUser 最近一次门户 online_check 报的在线账号（"" = 不在线/未知）。
+// 回路快照 online_user 字段的数据源（2026-12-09 账号不符事故：面板要能
+// 看到「在线的是谁」）。
+func (d *Daemon) OnlineUser() string {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	return d.onlineUser
+}
+
 // ChannelViews 多通道观察读数（面板/回路快照用）。未接线观察器时返回空。
 func (d *Daemon) ChannelViews() []ChannelView {
 	if d.Channels == nil {

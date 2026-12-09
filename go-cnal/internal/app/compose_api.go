@@ -47,6 +47,9 @@ func newAPI(cfg *daemonConfig, p *plumbing, d *keeper.Daemon) *api.Server {
 			Reason:      h.Reason,
 			ReasonLabel: api.ReasonText(h.Reason),
 			Action:      h.Action,
+			// 门户报的在线账号（2026-12-09）：面板据此显示「在线的是谁」，
+			// 账号不符时与配置账号并列可见。空 = 未知/不在线（omitempty）。
+			OnlineUser: d.OnlineUser(),
 			// 未认证源（只展示；解释 Windows 黄叹号误报）：从通道读数派生——
 			// 2026-11-20 起通道观察是唯一探测路径（旧旁路观察已删，避免同一
 			// 张卡被探两次、两处规矩漂移）。契约字段保留：旧客户端零影响。
@@ -153,44 +156,7 @@ func newAPI(cfg *daemonConfig, p *plumbing, d *keeper.Daemon) *api.Server {
 		return out
 	}
 	a.SwitchAccount = func(user string) (string, error) {
-		msg, err := switchAccount(user,
-			credentialSource().Load,
-			func(user, pass string) error {
-				// 凭据一落地就把「当前账号」写进 ini：认证失败（门户冻结）也
-				// 不影响下次启动用新账号——切换是切换，认证是认证。
-				if err := p.action.Relocate(user, pass); err != nil {
-					return err
-				}
-				setIniUsername(user)
-				return updateIniFields(map[string]string{"username": user})
-			},
-			p.sessionOps(*cfg))
-		// 切换结果落状态日志：面板消息一闪而过，事故复盘时日志是唯一现场
-		//（2026-11-10 切账号失败无任何日志可查）。
-		event := fmt.Sprintf("切换账号 %s: %s", user, msg)
-		if err != nil {
-			event = fmt.Sprintf("切换账号 %s 失败: %v", user, err)
-		}
-		if p.logf != nil {
-			p.logf("%s\n", event)
-		}
-		// p.logf 在桌面是 stdout、在安卓是内存数组（LogsJSON），两者都不进
-		// cnalw.log——2026-11-12 真机踢线实证：切账号成功但状态日志无行。
-		// 补一份到状态日志文件，与状态迁移同文件可对齐。
-		if err := AppendEvent(LogFilePath(), EventClock(), event); err != nil && p.logf != nil {
-			p.logf("状态日志追加失败: %v\n", err)
-		}
-		if err != nil {
-			return "", err
-		}
-		cfg.Username = user
-		RememberAccount(cfgPathCached, user, cfg.Server) // 历史账号置顶（失败不致命）
-		// 切账号成功：作废流量视图缓存（旧账号读数不得显示在新账号名下；
-		// 下一拍 Tick 立即重查——2026-11-20 用户报告「今日流量与明细不一致」）。
-		d.InvalidateFlux()
-		// 动作时间线（2026-11-21 决议 C）：切账号也是守护动作，面板可追溯。
-		d.RecordAction("切换账号")
-		return msg, nil
+		return switchConfiguredAccount(cfg, p, d, user)
 	}
 	// 面板设置校验（api /config POST 在任何写入之前调用）：免认证时段必须
 	// 严格合法——解析器对旧配置容错，但用户新输入不得被静默吞掉。
@@ -227,4 +193,124 @@ func newAPI(cfg *daemonConfig, p *plumbing, d *keeper.Daemon) *api.Server {
 		return nil
 	}
 	return a
+}
+
+// switchConfiguredAccount 「切换账号」的唯一动作实现：面板 /accounts 与守护
+// 自动纠正共用同一条路径（防两套切账号语义漂移）。返回给用户看的回报；
+// error 只在「取不到密码/写盘失败」时返回（认证被门户拒绝不算切换失败）。
+func switchConfiguredAccount(cfg *daemonConfig, p *plumbing, d *keeper.Daemon, user string) (string, error) {
+	msg, err := switchAccount(user,
+		credentialSource().Load,
+		func(user, pass string) error {
+			// 凭据一落地就把「当前账号」写进 ini：认证失败（门户冻结）也
+			// 不影响下次启动用新账号——切换是切换，认证是认证。
+			if err := p.action.Relocate(user, pass); err != nil {
+				return err
+			}
+			setIniUsername(user)
+			return updateIniFields(map[string]string{"username": user})
+		},
+		p.sessionOps(*cfg))
+	// 切换结果落状态日志：面板消息一闪而过，事故复盘时日志是唯一现场
+	//（2026-11-10 切账号失败无任何日志可查）。
+	event := fmt.Sprintf("切换账号 %s: %s", user, msg)
+	if err != nil {
+		event = fmt.Sprintf("切换账号 %s 失败: %v", user, err)
+	}
+	if p.logf != nil {
+		p.logf("%s\n", event)
+	}
+	// p.logf 在桌面是 stdout、在安卓是内存数组（LogsJSON），两者都不进
+	// cnalw.log——2026-11-12 真机踢线实证：切账号成功但状态日志无行。
+	// 补一份到状态日志文件，与状态迁移同文件可对齐（换行由 AppendEvent 清洗）。
+	if err := AppendEvent(LogFilePath(), EventClock(), event); err != nil && p.logf != nil {
+		p.logf("状态日志追加失败: %v\n", err)
+	}
+	if err != nil {
+		return "", err
+	}
+	cfg.Username = user
+	RememberAccount(cfgPathCached, user, cfg.Server) // 历史账号置顶（失败不致命）
+	// 切账号成功：作废流量视图缓存（旧账号读数不得显示在新账号名下；
+	// 下一拍 Tick 立即重查——2026-11-20 用户报告「今日流量与明细不一致」）。
+	d.InvalidateFlux()
+	// 新账号的会话归属下一拍就核（不等 60s 节流），mismatch 状态尽快收敛。
+	d.RequestSessionCheck()
+	// 动作时间线（2026-11-21 决议 C）：切账号也是守护动作，面板可追溯。
+	d.RecordAction("切换账号")
+	return msg, nil
+}
+
+// accountCorrector 守护「账号不符」回调的异步执行器（单飞）。回调发生在
+// Tick goroutine，而一次切账号含注销+登录+核对多次门户往返（秒级），同步
+// 执行会卡住心跳；单飞防止两路切换同时打门户（反暴力冻结线）。
+type accountCorrector struct {
+	mu      sync.Mutex
+	running bool
+	cfg     *daemonConfig
+	p       *plumbing
+	d       *keeper.Daemon
+}
+
+func newAccountCorrector(cfg *daemonConfig, p *plumbing, d *keeper.Daemon) *accountCorrector {
+	return &accountCorrector{cfg: cfg, p: p, d: d}
+}
+
+// Trigger keeper 判定「在线账号 != 配置账号」时调用（每个 mismatch 事件按
+// 内核退避窗口至多一次）。必须立即返回：真正的切换在后台单飞 goroutine 里。
+func (c *accountCorrector) Trigger(onlineUser string) {
+	target := iniUsername()
+	if target == "" {
+		return // 配置未知：不动作（内核也不会判 mismatch）
+	}
+	if !c.d.AutoReconnectOn() {
+		return // 自动重连关闭 = 只报状态；状态文案已提示手动切换账号
+	}
+	if eg := c.p.egressHealth(); !eg.Valid {
+		// 出口不可用（绑定失效/门户不可达）时切账号只会白撞门户；状态里
+		// 已有出口原因与重选动作，下一轮退避窗口再试。
+		return
+	}
+	c.mu.Lock()
+	if c.running {
+		c.mu.Unlock()
+		return // 已有一轮在跑：让内核退避窗口兜底，不排队
+	}
+	c.running = true
+	c.mu.Unlock()
+	// 检测现场先落日志（切换本身耗时，复盘时需要「何时发现」）。
+	ev := fmt.Sprintf("检测到账号不符：门户在线 %s / 当前配置 %s，触发自动切回",
+		onlineUser, target)
+	if c.p.logf != nil {
+		c.p.logf("%s\n", ev)
+	}
+	_ = AppendEvent(LogFilePath(), EventClock(), ev)
+	go c.run(onlineUser)
+}
+
+// run 异步执行一次自动纠正（单飞期间不重入）。结果写状态日志，不依赖
+// stdout；切换成功的状态收敛由下一拍会话探针完成（owner 变正确即清 mismatch）。
+func (c *accountCorrector) run(onlineUser string) {
+	defer func() {
+		c.mu.Lock()
+		c.running = false
+		c.mu.Unlock()
+	}()
+	target := iniUsername()
+	if target == "" {
+		return
+	}
+	// 排队期间可能已有别的路径完成纠正：以内核最新读数为准，不重复动网。
+	if cur := c.d.OnlineUser(); cur == "" || cur == target {
+		return
+	}
+	msg, err := switchConfiguredAccount(c.cfg, c.p, c.d, target)
+	event := fmt.Sprintf("自动纠正账号不符（在线 %s → 配置 %s）：%s", onlineUser, target, msg)
+	if err != nil {
+		event = fmt.Sprintf("自动纠正账号不符（在线 %s → 配置 %s）失败: %v", onlineUser, target, err)
+	}
+	if c.p.logf != nil {
+		c.p.logf("%s\n", event)
+	}
+	_ = AppendEvent(LogFilePath(), EventClock(), event)
 }

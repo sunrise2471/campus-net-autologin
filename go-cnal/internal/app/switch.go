@@ -22,6 +22,18 @@ type v6Release struct {
 	Extras []v6Session
 }
 
+// v4Session 本机一个物理 v4 源上的会话现场（当前绑定源之外，2026-11-23
+// 双网卡复盘：切账号只搬当前源，其它网卡的会话仍归旧账号，浏览器按系统
+// 默认路由看到旧账号）。只在 owner 非空且 != 目标账号时释放——owner 未知
+// 不动（绝不误判），已归目标账号不动（不重复登录撞门户限频）。
+type v4Session struct {
+	Src       net.IP
+	WasOnline bool
+	Owner     string
+	Released  bool
+	Err       error
+}
+
 // sessionOps 是「切账号」需要的网络动作（组合根注入，测试用替身）。
 // 拆成结构体而不是自由参数：这几件事是同一个会话操作的几个面，
 // 调用方一次交齐，接口面只多一个类型。
@@ -37,6 +49,10 @@ type sessionOps struct {
 	// 得到「用户已在线，不需要再次认证」——判定器把它当成功哨兵，归属却不改。
 	// 必须在认证前显式注销，与门户自己的「先注销再登录」流程同形。
 	releaseV4 func() error
+	// releaseV4Others 认证成功后核对/释放本机**其它物理 v4 源**上的旧账号
+	// 会话（2026-11-23 双网卡会话分裂：浏览器走另一张卡，仍是旧账号）。
+	// 返回逐源现场（只含在线源或错误）；nil = 不扩面（钉源/注入路径）。
+	releaseV4Others func(user string) []v4Session
 	// authenticate 用（已切换的）凭据做一次完整认证（主 v4/v6 地址）。
 	authenticate func() (keeper.Outcome, error)
 	// bindV6 用额外本地 v6 地址各认证一次（多地址切换；nil = 不处理）。
@@ -118,6 +134,21 @@ func switchAccount(user string,
 				msg += fmt.Sprintf("；v6 地址 %s 未能绑到新账号（%v）", s.Addr, err)
 			} else {
 				msg += fmt.Sprintf("；v6 地址 %s 已随新账号绑定", s.Addr)
+			}
+		}
+	}
+	// 其它物理 v4 源的残留会话（2026-11-23 双网卡：只搬当前源，浏览器从
+	// 另一张卡出去仍是旧账号）。认证成功后才扩面——先保住当前源连通性；
+	// 只注销「门户说在线、owner 非空且 != 新账号」的会话，逐源如实回报。
+	if ops.releaseV4Others != nil {
+		for _, s := range ops.releaseV4Others(user) {
+			switch {
+			case s.WasOnline && s.Released:
+				msg += fmt.Sprintf("；v4 源 %s 旧会话（%s）已注销", s.Src, s.Owner)
+			case s.WasOnline && s.Err != nil:
+				msg += fmt.Sprintf("；v4 源 %s 旧会话（%s）未能注销（%v）", s.Src, s.Owner, s.Err)
+			case s.Err != nil:
+				msg += fmt.Sprintf("；v4 源 %s 未能核对（%v）", s.Src, s.Err)
 			}
 		}
 	}

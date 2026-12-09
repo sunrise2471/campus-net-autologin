@@ -143,6 +143,44 @@ func TestSnapshotCarriesLastAction(t *testing.T) {
 	}
 }
 
+// 行为（2026-12-09）：Snapshot 必须把内核拿到的门户在线账号带出来
+// （online_user），账号不符时 Reason/文案也随快照可见。
+func TestSnapshotCarriesOnlineUserAndMismatchReason(t *testing.T) {
+	cfg := defaultAdvancedConfig()
+	cfg.Server = "https://portal.example"
+	pl := &plumbing{
+		pt:        newPortalTarget(func() (net.IP, error) { return net.IPv4(127, 0, 0, 1), nil }, time.Minute),
+		portal:    netstack.New(net.IPv4(127, 0, 0, 1), time.Second),
+		currentV6: func() net.IP { return nil },
+		action:    &keeper.LoginAction{},
+		rl:        keeper.NewRateLimit(8, time.Hour, 15*time.Minute, time.Now),
+	}
+	d := newDaemon(cfg, pl)
+	d.Channels = nil // 测试不触网：关掉通道观察的异步探测
+	d.ProbeOnline = func() bool { return true }
+	d.PortalAlive = func() bool { return true }
+	d.ProbeV6 = func() string { return "no_address" }
+	d.ProbeL2 = func() string { return "ok" }
+	d.ConfiguredAccount = func() string { return "23ykyang" }
+	d.SessionAlive = func() (keeper.SessionState, error) {
+		return keeper.SessionState{Alive: true, Owner: "23jszeng"}, nil
+	}
+	d.OnAccountMismatch = func(string) {} // 不启动真实切换
+	d.Tick()
+
+	a := newAPI(&cfg, pl, d)
+	snap := a.Snapshot()
+	if snap.OnlineUser != "23jszeng" {
+		t.Errorf("Snapshot 应带门户在线账号，实际 %q", snap.OnlineUser)
+	}
+	if snap.Reason != "account_mismatch" {
+		t.Errorf("Reason 应为 account_mismatch，实际 %q", snap.Reason)
+	}
+	if !strings.Contains(snap.Detail, "在线账号 23jszeng / 当前配置 23ykyang") {
+		t.Errorf("Detail 必须点名两个账号，实际 %q", snap.Detail)
+	}
+}
+
 // 面板 GET /config 的键集合：拆文件后 GetConfig 仍须给出全部常用键。
 // multi_channel 2026-11-20 补：漏了这个键，面板保存成功后回读拿不到它，
 // 勾选被清成未勾选——用户感知「点多通道自愈再保存一直失败」。

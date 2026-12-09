@@ -16,7 +16,7 @@ func TestFluxOffKeepsSessionAlive(t *testing.T) {
 	d.Now = func() time.Time { return clk }
 	d.ProbeOnline = func() bool { return true }
 	d.PortalAlive = func() bool { return true }
-	d.SessionAlive = func() (bool, error) { aliveCalls++; return false, nil }
+	d.SessionAlive = func() (SessionState, error) { aliveCalls++; return SessionState{}, nil }
 	d.FetchFlux = func() (map[string]string, error) { return map[string]string{}, nil }
 	d.fluxOffUntil = clk.Add(time.Hour) // 熔断期内
 	d.Tick()

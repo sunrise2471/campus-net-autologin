@@ -22,9 +22,21 @@ func (p *plumbing) onlineV4Bound(cfg daemonConfig) (protocol.OnlineState, error)
 	if p.login != nil {
 		src = p.login.Source()
 	}
+	return p.onlineV4ForSource(cfg, src)
+}
+
+// onlineV4ForSource 指定本机物理 v4 源问门户归属（只读、无凭据）。绑源解析
+// 门户失败即错误（未知），不转系统栈——自动判定与多源核对都必须与服务出口
+// 同路。src 必须是本机物理源（调用方负责筛选，绝不拿猜测地址发请求）。
+func (p *plumbing) onlineV4ForSource(cfg daemonConfig, src net.IP) (protocol.OnlineState, error) {
+	// 先解析：绑源解析失败才是「未知」的主因（错误文本要能进状态/日志）；
+	// 解析成功却没有客户端/源才是装配问题。
 	ip, err := p.pt.lookupForSource(src)
 	if ip == nil {
 		return protocol.OnlineState{}, fmt.Errorf("绑源解析门户失败: %w", err)
+	}
+	if src == nil || p.login == nil {
+		return protocol.OnlineState{}, errors.New("无可信 v4 源")
 	}
 	pin := net.JoinHostPort(ip.String(), p.portalPort)
 	client := p.login.CloneForSource(src)
@@ -122,6 +134,107 @@ func (p *plumbing) logoutV4(cfg daemonConfig) error {
 	return err
 }
 
+// logoutV4ForSource 指定本机物理 v4 源注销该源上的会话（纯 v4 表单，服务端
+// 按请求源地址认栈，与 logoutV4 同形）。只用于「门户已确认该源归旧账号」
+// 之后的释放——不猜归属、不试探性注销。
+func (p *plumbing) logoutV4ForSource(cfg daemonConfig, src net.IP) error {
+	if src == nil || p.login == nil {
+		return errors.New("无可信 v4 源")
+	}
+	ip, err := p.pt.lookupForSource(src)
+	if ip == nil {
+		return fmt.Errorf("绑源解析门户失败: %w", err)
+	}
+	pin := net.JoinHostPort(ip.String(), p.portalPort)
+	_, err = p.login.CloneForSource(src).PostPinned(cfg.Server+cfg.LoginPath,
+		protocol.OpForm(protocol.OpLogout, ""),
+		map[string]string{
+			"Content-Type": "application/x-www-form-urlencoded",
+			"User-Agent":   cfg.UserAgent,
+		}, pin)
+	return err
+}
+
+// auditV4Sources 核对并释放给定物理 v4 源上的旧账号会话（target = 切到的
+// 账号）。纪律：
+//   - 门户说不在线 → 不动作、不占回报篇幅；
+//   - owner 为空（未知）→ 不动作（绝不误判，也不拿未知归属去注销）；
+//   - owner == target → 不动作（同一账号重复登录既多余又撞门户限频）；
+//   - 其余在线会话 → 按源注销，再回读确认；门户仍报旧账号则记为失败。
+//
+// probe/logout 是注入缝（测试不触网）；生产走绑源实现。只处理调用方给出的
+// **本机物理源**——不会碰其它设备或非校园网络会话。
+func auditV4Sources(sources []net.IP, target string,
+	probe func(net.IP) (protocol.OnlineState, error),
+	logout func(net.IP) error) []v4Session {
+	var out []v4Session
+	for _, src := range sources {
+		st, err := probe(src)
+		if err != nil {
+			out = append(out, v4Session{Src: src, Err: err})
+			continue
+		}
+		if !st.Online {
+			continue // 没有会话可释放
+		}
+		s := v4Session{Src: src, WasOnline: true, Owner: st.Username}
+		if st.Username == "" || st.Username == target {
+			out = append(out, s) // 只报告现状，不动别人的/已正确的会话
+			continue
+		}
+		if err := logout(src); err != nil {
+			s.Err = err
+			out = append(out, s)
+			continue
+		}
+		// 注销后回读：门户没释放就如实报失败，不假装清理完成（同 v6 extras
+		// 「登录被答已在线不等于绑定成功」的教训）。
+		after, aerr := probe(src)
+		switch {
+		case aerr != nil:
+			s.Err = fmt.Errorf("注销后核对失败: %w", aerr)
+		case after.Online && after.Username == st.Username:
+			s.Err = fmt.Errorf("注销后门户仍显示该源归 %s", st.Username)
+		default:
+			s.Released = true
+		}
+		out = append(out, s)
+	}
+	return out
+}
+
+// otherV4Sources 本机其它物理 v4 源（排除当前绑定源）。候选筛选与选源同源
+// （CandidateSources：滤虚拟网卡/环回/APIPA/fake-ip），不碰 TUN/虚拟源。
+func (p *plumbing) otherV4Sources(cfg daemonConfig) []net.IP {
+	cur := p.currentV4()
+	if p.login != nil {
+		cur = p.login.Source()
+	}
+	var out []net.IP
+	for _, src := range netstack.CandidateSources(cfg.CampusDNS) {
+		if !netstack.UsableSource(src) {
+			continue // 双保险：候选列表已滤，这里再拒一次
+		}
+		if cur != nil && src.Equal(cur) {
+			continue
+		}
+		out = append(out, src)
+	}
+	return out
+}
+
+// releaseV4Others 认证成功后核对/释放其它物理 v4 源上的旧账号会话。
+// 只自动发现路径扩面：bind_ip 是用户显式意图、安卓注入源由平台选定，
+// 两者都不抢方向盘（与 rediscoverer 同一纪律）。
+func (p *plumbing) releaseV4Others(cfg daemonConfig, target string) []v4Session {
+	if p.picker == nil || p.login == nil {
+		return nil
+	}
+	return auditV4Sources(p.otherV4Sources(cfg), target,
+		func(src net.IP) (protocol.OnlineState, error) { return p.onlineV4ForSource(cfg, src) },
+		func(src net.IP) error { return p.logoutV4ForSource(cfg, src) })
+}
+
 // inspectStacks 分别报两栈归属：v4 承重、v6 补充。一侧读不到只记在该侧，
 // 不把另一侧的结论一起吞掉（2026-11-10 事故：v6 不可观测掩盖了 v4 仍归旧账号）。
 // 双栈未开时不查 v6——那不是故障，也不该出现在切换回报里。
@@ -188,8 +301,9 @@ func (p *plumbing) sessionOps(cfg daemonConfig) sessionOps {
 			}
 			return p.releaseV6All(cfg)
 		},
-		releaseV4:    func() error { return p.logoutV4(cfg) },
-		authenticate: func() (keeper.Outcome, error) { return p.action.Do() },
+		releaseV4:       func() error { return p.logoutV4(cfg) },
+		releaseV4Others: func(user string) []v4Session { return p.releaseV4Others(cfg, user) },
+		authenticate:    func() (keeper.Outcome, error) { return p.action.Do() },
 		bindV6: func(addr net.IP) error {
 			// 校园 v6 无 NAT：本地地址就是门户要写的 ipv4or6（对端握手实测
 			// 原样返回，省一次每地址往返）。DoBind 内部仍走完整登录判定。

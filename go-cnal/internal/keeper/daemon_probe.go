@@ -1,9 +1,26 @@
 package keeper
 
-import "time"
+import (
+	"fmt"
+	"strings"
+	"time"
+)
 
 // 观测缝（v6 四态 / L2 出口 / L3 会话）：从 daemon.go 拆出——单文件守
 // 2 万字节提交闸（tidy §3），语义仍是「观察层」，不参与状态机骨架。
+
+// SessionState 会话级真值（online_check 读数）：这个源地址现在是否在线、
+// 门户说它归哪个账号。
+//
+// 2026-12-09 事故：SessionAlive 只回 bool，把门户的 username 丢了——电脑的
+// v4 会话挂在 23jszeng 名下（配置是 23ykyang），守护只看到「在线」，于是
+// 永不切账号，电脑静默挂在错误账号上直到流量超额。会话真值必须带归属。
+type SessionState struct {
+	Alive bool
+	// Owner 门户报的在线账号（online_check 的 username）。空 = 门户未给出
+	// 归属（未知），不得据此判「账号不符」——绝不误判。
+	Owner string
+}
 
 func (d *Daemon) probeSession() {
 	if d.SessionAlive == nil && d.FetchFlux == nil {
@@ -16,11 +33,18 @@ func (d *Daemon) probeSession() {
 	if d.SessionAlive == nil && now.Before(d.fluxOffUntil) {
 		return
 	}
-	if !d.sessAt.IsZero() && now.Sub(d.sessAt) < sessionProbeInterval {
+	// 源变化/切账号后的立即核实请求：作废 60s 节流（旧源的账号读数不能继续
+	// 冒充新源的会话真值，2026-12-09 残留会话事故）。
+	force := d.sessNow.Swap(false)
+	if !force && !d.sessAt.IsZero() && now.Sub(d.sessAt) < sessionProbeInterval {
 		return // 60s 节流（同 l2At/v6At）：会话真值不是心跳
 	}
 	d.probeSessionOnce(now)
 }
+
+// RequestSessionCheck 请求下一拍立即核实会话（物理 v4 源变化/切账号成功后
+// 调用，作废 60s 节流）。可跨 goroutine 调用（原子交接）。
+func (d *Daemon) RequestSessionCheck() { d.sessNow.Store(true) }
 
 // probeSessionOnce 执行一次会话核实并更新判死状态；返回 (known, alive)。
 // L1 绿（60s 心跳）与 L1 红（用户路径断，立即核实）共用，保证两条路径
@@ -28,11 +52,12 @@ func (d *Daemon) probeSession() {
 func (d *Daemon) probeSessionOnce(now time.Time) (known, alive bool) {
 	d.sessAt = now
 	if d.SessionAlive != nil {
-		a, err := d.SessionAlive()
+		st, err := d.SessionAlive()
 		if err != nil {
 			return false, false
 		}
-		alive, known = a, true
+		d.observeSession(now, st)
+		alive, known = st.Alive, true
 	} else if d.FetchFlux != nil {
 		flux, err := d.FetchFlux()
 		if err != nil {
@@ -56,6 +81,90 @@ func (d *Daemon) probeSessionOnce(now time.Time) (known, alive bool) {
 		d.setSessionDead(true)
 	}
 	return true, false
+}
+
+// observeSession 记一次会话真值并处理账号归属（唯一入口：60s 会话探针、
+// L1 红核实、登录后「已在线」哨兵复核都走这里——三处对「在线账号」的定义
+// 必须一致，2026-12-09 事故就是只看到「在线」没看到「归谁」）。
+//
+// 判定纪律：
+//   - 不在线/owner 为空/配置账号为空 → 不判账号不符（未知不误判）；
+//   - 新 mismatch 事件（上一次不是不符）→ 作废退避窗口，立即触发一次自动
+//     纠正（OnAccountMismatch 非 nil 时）；持续不符按 accountMismatchBackoff
+//     重试，绝不跟着 60s 探针每拍重切；
+//   - 下一次观察到 owner 已归配置账号 → 清 mismatch 状态。
+//
+// 回调在锁外调用，且必须立即返回（app 层异步单飞执行切账号）。
+func (d *Daemon) observeSession(now time.Time, st SessionState) {
+	// 配置账号的读取走 app 注入函数（它自己加锁），不放在 d.mu 里调用——
+	// 两类锁的获取顺序保持单向。
+	want := ""
+	if d.ConfiguredAccount != nil {
+		want = strings.TrimSpace(d.ConfiguredAccount())
+	}
+	d.mu.Lock()
+	if !st.Alive {
+		d.onlineUser = ""
+		d.acctMismatch = false
+		d.mismatchNextAt = time.Time{}
+		d.mismatchTried = 0
+		d.mu.Unlock()
+		return
+	}
+	d.onlineUser = st.Owner
+	mismatch := want != "" && st.Owner != "" && st.Owner != want
+	if !mismatch {
+		d.acctMismatch = false
+		d.mismatchNextAt = time.Time{}
+		d.mismatchTried = 0
+		d.mu.Unlock()
+		return
+	}
+	if !d.acctMismatch {
+		// 新事件：上次失败尝试的退避不压新账号的纠正（可能刚手动切过账号）。
+		d.mismatchNextAt = time.Time{}
+	}
+	d.acctMismatch = true
+	fire := d.OnAccountMismatch != nil && !now.Before(d.mismatchNextAt)
+	if fire {
+		d.mismatchNextAt = now.Add(accountMismatchBackoff)
+		d.mismatchTried++
+	}
+	d.mu.Unlock()
+	if fire {
+		d.OnAccountMismatch(st.Owner)
+	}
+}
+
+// accountMismatchOn 账号不符结构化标记（Health Reason 判定用，加锁读）。
+func (d *Daemon) accountMismatchOn() bool {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	return d.acctMismatch
+}
+
+// accountMismatchDetail 账号不符的状态主句（唯一出处于此）：必须点名
+// 「在线账号 A / 当前配置 B」，并给出可操作的出口（自动纠正/手动切换）。
+// 不在 mismatch 中返回空串。
+func (d *Daemon) accountMismatchDetail() string {
+	if !d.accountMismatchOn() {
+		return ""
+	}
+	d.mu.RLock()
+	online, tried := d.onlineUser, d.mismatchTried
+	d.mu.RUnlock()
+	want := ""
+	if d.ConfiguredAccount != nil {
+		want = strings.TrimSpace(d.ConfiguredAccount())
+	}
+	base := fmt.Sprintf("在线账号 %s / 当前配置 %s——会话归错账号", online, want)
+	if d.OnAccountMismatch == nil {
+		return base + "；请手动切换账号（或等待门户会话释放后重连）"
+	}
+	if tried > 0 {
+		return base + "；已触发自动切回（失败按 15 分钟退避重试，也可手动切换账号）"
+	}
+	return base + "；准备自动切回（也可手动切换账号）"
 }
 
 // userPathInterval 用户路径读数节流（5s）：系统栈锚点是展示读数，不是心跳；
@@ -130,6 +239,11 @@ func (d *Daemon) invalidateSessionCache() {
 // L2 观察作为附属信息，不抢主句；组合态下 L2 文案的「勿反复重登」段与组合
 // 指引重复，省略附属。
 func (d *Daemon) sessionAliveL1RedDetail() string {
+	// 账号不符优先于「锚点异常」：会话挂在别人名下是更该先处理的事实
+	//（2026-12-09 事故），锚点红只是同一现场的补充。
+	if mm := d.accountMismatchDetail(); mm != "" {
+		return mm + "｜锚点异常（会话由 online_check 独立核实）"
+	}
 	if d.userPathRedLong() {
 		// 主状态词「会话在线｜出口被控」由 fake_online reason 覆盖进 Label；
 		// detail 讲细节与指引，首段不与 Label 重复（MenuLine 只取首段）。
@@ -282,7 +396,11 @@ const userPathStreakThreshold = 5 * time.Minute
 func (d *Daemon) onlineDetail(l1Green bool) string {
 	now := d.Now()
 	var base string
-	if d.l2Restricted || now.Before(d.l2WindowUntil) {
+	if mm := d.accountMismatchDetail(); mm != "" {
+		// 账号不符是最高优先级的在线态事实：状态词/详情必须先说清「在线的是
+		// 谁、配置的是谁」，L2/v6 观察只能作为补充（2026-12-09 事故）。
+		base = mm
+	} else if d.l2Restricted || now.Before(d.l2WindowUntil) {
 		// 持续 ≥10min 点名（2026-11-21 实测复盘：出口受限 3.5 小时只显示
 		//「观察中」，用户无从判断该不该动手）。只改可见性不改判定——
 		// 会话真值由 probeSession 独立核实，对抗 DPI 不违规。

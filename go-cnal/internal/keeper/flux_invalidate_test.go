@@ -21,7 +21,7 @@ func TestInvalidateFluxRefetchesOnNextTick(t *testing.T) {
 	d.Now = func() time.Time { return clk }
 	d.ProbeOnline = func() bool { return true }
 	d.PortalAlive = func() bool { return true }
-	d.SessionAlive = func() (bool, error) { return true, nil } // 会话活：不走 flux 回落
+	d.SessionAlive = func() (SessionState, error) { return SessionState{Alive: true}, nil } // 会话活：不走 flux 回落
 	d.FetchFlux = func() (map[string]string, error) {
 		calls++
 		return data, nil
@@ -57,7 +57,7 @@ func TestFluxPollStillThrottled(t *testing.T) {
 	d.Now = func() time.Time { return clk }
 	d.ProbeOnline = func() bool { return true }
 	d.PortalAlive = func() bool { return true }
-	d.SessionAlive = func() (bool, error) { return true, nil }
+	d.SessionAlive = func() (SessionState, error) { return SessionState{Alive: true}, nil }
 	d.FetchFlux = func() (map[string]string, error) {
 		calls++
 		return map[string]string{"当天流量": "1G", "日流量额": "4G"}, nil

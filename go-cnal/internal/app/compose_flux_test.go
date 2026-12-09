@@ -27,7 +27,7 @@ func TestNewAPISnapshotCarriesFluxUsage(t *testing.T) {
 	d.Now = func() time.Time { return clk }
 	d.ProbeOnline = func() bool { return true }
 	d.PortalAlive = func() bool { return true }
-	d.SessionAlive = func() (bool, error) { return true, nil }
+	d.SessionAlive = func() (keeper.SessionState, error) { return keeper.SessionState{Alive: true}, nil }
 	d.ProbeV6 = func() string { return "no_address" } // 组合根装的缝会碰 nil plumbing
 	d.ProbeL2 = func() string { return "ok" }
 	d.FetchFlux = func() (map[string]string, error) {

@@ -40,6 +40,9 @@ var reasonLabels = map[string]string{
 	// AC 假在线组合态（2026-11-22 复盘内因 2）：「在线」打头的误导是本次
 	// 事故的痛点根源，主状态词直接说破。
 	"fake_online": "会话在线｜出口被控",
+	// 账号不符（2026-12-09）：在线会话归错账号，只报「在线」会掩盖流量
+	// 挂在别人名下的风险，主状态词直接点名问题。
+	"account_mismatch": "账号不符",
 }
 
 var reasonColors = map[string]string{
@@ -47,6 +50,7 @@ var reasonColors = map[string]string{
 	"binding_invalid":    "#d1913f",
 	"portal_unreachable": "#d1913f",
 	"fake_online":        "#d1913f",
+	"account_mismatch":   "#d1913f",
 }
 
 // reasonTexts 原因的一句话说明（面板双读数行用；状态名不重复）。
@@ -59,6 +63,7 @@ var reasonTexts = map[string]string{
 	"l1_red_session_alive": "锚点异常，会话在线",
 	"dns_broken_observed":  "校园 DNS 解析异常",
 	"fake_online":          "门户会话在线，校园出口被控：重连救不了，等待恢复或换网络，可查梯子残留",
+	"account_mismatch":     "在线账号与当前配置不符（守护会尝试自动切回）",
 	"session_dead":         "会话不在线",
 	"portal_down":          "认证服务器不可达",
 }

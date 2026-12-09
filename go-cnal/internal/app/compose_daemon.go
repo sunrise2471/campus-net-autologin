@@ -17,6 +17,12 @@ func newDaemon(cfg daemonConfig, p *plumbing) *keeper.Daemon {
 	d.SetAutoReconnect(cfg.AutoReconnect)                 // ini 初始开关（面板/托盘可热改）
 	d.SetResponseMarks(cfg.Response)                      // [response] 词表（启动前）
 	d.SetBackoff(cfg.RejectBackoff, cfg.TransientBackoff) // 退避可配（启动前）
+	// 当前配置账号：内存指向源（面板热切换同步更新），内核不读 ini。
+	// 账号归属判定（2026-12-09）：在线账号非空且 != 它 → account_mismatch。
+	d.ConfiguredAccount = iniUsername
+	// 物理 v4 源变化（重发现/注入重绑）→ 下一拍立即重核会话归属，不等 60s
+	// 节流——旧源的门户读数不能冒充新源的会话真值。
+	p.onSourceChanged = d.RequestSessionCheck
 	// 流量能力（只读）：零值配置回落内核默认 10 分钟 / 80,90。
 	d.SetFluxPollInterval(cfg.FluxPollInterval)
 	if cfg.FluxWarnAt > 0 {
@@ -155,14 +161,16 @@ func newDaemon(cfg daemonConfig, p *plumbing) *keeper.Daemon {
 	// 数据 → 只靠 flux 判不出「会话没了」，守护不会自动重登）。
 	// 走与登录同一个门户入口的 online_check（按请求源地址认栈、构造上无凭据），
 	// 选路只走绑源（服务出口同路）；绑源不可达返回未知，不转系统栈。
-	d.SessionAlive = func() (bool, error) {
+	d.SessionAlive = func() (keeper.SessionState, error) {
 		// 只走绑源：自动认证/判死的会话真值必须与服务出口同路。回退系统栈
 		// 会造成「A 出口报状态、B 出口问会话」，正是 2026-11-18 17:48 的形态。
 		st, err := p.onlineV4Bound(cfg)
 		if err != nil {
-			return false, err // 未知：不推进判死（门户不可达属离线分支职权）
+			return keeper.SessionState{}, err // 未知：不推进判死（门户不可达属离线分支职权）
 		}
-		return st.Online, nil
+		// 2026-12-09：门户报的在线账号随真值进内核——只回 bool 会让守护
+		// 看不到「在线的是 23jszeng，配置的是 23ykyang」，静默挂错账号。
+		return keeper.SessionState{Alive: st.Online, Owner: st.Username}, nil
 	}
 	// 登录缝：速率闸门先行（闸门不开不触网），成功记账。
 	d.Login = func() (string, error) {

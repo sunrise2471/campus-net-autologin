@@ -14,7 +14,7 @@ func TestHealthUserPathBrokenWhileAuthOnline(t *testing.T) {
 	d := NewDaemon("")
 	d.ProbeOnline = func() bool { return true }
 	d.PortalAlive = func() bool { return true }
-	d.SessionAlive = func() (bool, error) { return true, nil }
+	d.SessionAlive = func() (SessionState, error) { return SessionState{Alive: true}, nil }
 	d.UserPath = func() PathReading {
 		return PathReading{OK: false, Known: true, Detail: "系统栈锚点超时"}
 	}
@@ -36,7 +36,7 @@ func TestHealthUserPathNilIsUnknown(t *testing.T) {
 	d := NewDaemon("")
 	d.ProbeOnline = func() bool { return true }
 	d.PortalAlive = func() bool { return true }
-	d.SessionAlive = func() (bool, error) { return true, nil }
+	d.SessionAlive = func() (SessionState, error) { return SessionState{Alive: true}, nil }
 	d.Tick()
 
 	if h := d.Health(); h.UserPath != PathUnknown {
@@ -85,7 +85,7 @@ func TestHealthLocalThrottleIsNotPortalRejected(t *testing.T) {
 	d := NewDaemon("")
 	d.ProbeOnline = func() bool { return false }
 	d.PortalAlive = func() bool { return true }
-	d.SessionAlive = func() (bool, error) { return false, nil }
+	d.SessionAlive = func() (SessionState, error) { return SessionState{}, nil }
 	d.Login = func() (string, error) { return "", nil }
 
 	d.Tick() // 会话真值说死 → 登录成功
@@ -104,7 +104,7 @@ func TestHealthL1RedSessionAliveReason(t *testing.T) {
 	d := NewDaemon("")
 	d.ProbeOnline = func() bool { return false }
 	d.PortalAlive = func() bool { return true }
-	d.SessionAlive = func() (bool, error) { return true, nil }
+	d.SessionAlive = func() (SessionState, error) { return SessionState{Alive: true}, nil }
 	d.Tick()
 
 	h := d.Health()
@@ -169,7 +169,7 @@ func TestUserPathNoteSuppressedWhenL1Red(t *testing.T) {
 	d.Now = func() time.Time { return clk }
 	d.ProbeOnline = func() bool { return false } // 锚点红
 	d.PortalAlive = func() bool { return true }
-	d.SessionAlive = func() (bool, error) { return true, nil } // 会话活：走 L1 红的「认证正常」路径
+	d.SessionAlive = func() (SessionState, error) { return SessionState{Alive: true}, nil } // 会话活：走 L1 红的「认证正常」路径
 	d.UserPath = func() PathReading {
 		return PathReading{OK: false, Known: true, Detail: "系统栈锚点超时"}
 	}
@@ -227,7 +227,7 @@ func TestUserPathProbeThrottled(t *testing.T) {
 	d.Now = func() time.Time { return clk }
 	d.ProbeOnline = func() bool { return true }
 	d.PortalAlive = func() bool { return true }
-	d.SessionAlive = func() (bool, error) { return true, nil }
+	d.SessionAlive = func() (SessionState, error) { return SessionState{Alive: true}, nil }
 	d.UserPath = func() PathReading {
 		probes++
 		return PathReading{OK: true, Known: true}

@@ -110,7 +110,7 @@ func TestAlreadyOnlineVerifiedBySessionAlive(t *testing.T) {
 	d.Now = func() time.Time { return clk }
 	d.ProbeOnline = func() bool { return true }
 	d.PortalAlive = func() bool { return true }
-	d.SessionAlive = func() (bool, error) { return ipAlive, nil }
+	d.SessionAlive = func() (SessionState, error) { return SessionState{Alive: ipAlive}, nil }
 	d.Login = func() (string, error) {
 		logins++
 		return "您已在线，请勿重复登录", nil
@@ -146,12 +146,12 @@ func TestAlreadyOnlineProbeUnknownHoldsWithoutSuspect(t *testing.T) {
 	d.ProbeOnline = func() bool { return true }
 	d.PortalAlive = func() bool { return true }
 	// 第 1 次（probeSession）答死判死；第 2 次（哨兵当场复核）答未知。
-	d.SessionAlive = func() (bool, error) {
+	d.SessionAlive = func() (SessionState, error) {
 		calls++
 		if calls == 1 {
-			return false, nil
+			return SessionState{}, nil
 		}
-		return false, errors.New("绑源解析超时")
+		return SessionState{}, errors.New("绑源解析超时")
 	}
 	d.Login = func() (string, error) { return "您已在线，请勿重复登录", nil }
 
@@ -183,9 +183,9 @@ func TestAlreadyOnlineProbeAliveClearsToOnline(t *testing.T) {
 	d.ProbeOnline = func() bool { return true }
 	d.PortalAlive = func() bool { return true }
 	// 探针第 1 次答死（probeSession 判死），第 2 次（哨兵当场复核）翻活。
-	d.SessionAlive = func() (bool, error) {
+	d.SessionAlive = func() (SessionState, error) {
 		probeCalls++
-		return probeCalls > 1, nil
+		return SessionState{Alive: probeCalls > 1}, nil
 	}
 	d.Login = func() (string, error) {
 		logins++
@@ -221,7 +221,7 @@ func TestAlreadyOnlineLoopCappedBySuspect(t *testing.T) {
 	d.Now = func() time.Time { return clk }
 	d.ProbeOnline = func() bool { return true }
 	d.PortalAlive = func() bool { return true }
-	d.SessionAlive = func() (bool, error) { return false, nil } // 本 IP 恒死
+	d.SessionAlive = func() (SessionState, error) { return SessionState{}, nil } // 本 IP 恒死
 	d.Login = func() (string, error) { return "您已在线，请勿重复登录", nil }
 	// 循环拍：判死 → t37 登录 → 哨兵复核死 → 保持判死 → 下一拍再登……
 	// suspect 同拍计数，第 3 次熔断退避。
