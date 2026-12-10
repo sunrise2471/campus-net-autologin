@@ -91,6 +91,41 @@ func TestAccountMismatchFiresOnceAndClearsWhenOwnerCorrected(t *testing.T) {
 	}
 }
 
+// 行为（2026-12-10 凌晨事故）：免认证窗口内门户不维护真实会话，online_check
+// 可能把 username 填成 IP 或残留旧账号。窗口内登录也不被受理
+//（Task 'NOAUTH:*' not taken）——此时绝不能报账号不符，更不能触发自动切账号
+//（旧实现因此误报 6 小时，并在窗口内踢出一次无效切账号）。
+func TestAccountMismatchSuppressedInFreeWindow(t *testing.T) {
+	clk := time.Unix(0, 0)
+	calls := 0
+	d := accountDaemon(&clk, "23ykyang", func() SessionState {
+		return SessionState{Alive: true, Owner: "23jszeng"}
+	})
+	d.FreeWindows = ParseFreeWindows("00:00-24:00") // 测试窗口覆盖整拍
+	d.OnAccountMismatch = func(string) { calls++ }
+
+	d.Tick()
+	if calls != 0 {
+		t.Fatalf("免认证窗口内不得触发自动纠正，实际 %d 次", calls)
+	}
+	if h := d.Health(); h.Reason == "account_mismatch" {
+		t.Errorf("免认证窗口内不得报 account_mismatch，实际 %v/%q", h.Reason, d.Detail)
+	}
+	if d.OnlineUser() != "" {
+		t.Errorf("窗口内归属读数不可信，OnlineUser 应为空，实际 %q", d.OnlineUser())
+	}
+	// 窗口结束后的判定不受影响：同一读数应恢复报不符并触发一次纠正。
+	d.FreeWindows = nil
+	clk = clk.Add(61 * time.Second)
+	d.Tick()
+	if calls != 1 {
+		t.Fatalf("窗口结束后应恢复账号归属判定，实际 %d 次", calls)
+	}
+	if h := d.Health(); h.Reason != "account_mismatch" {
+		t.Errorf("窗口结束后应报 account_mismatch，实际 %q", h.Reason)
+	}
+}
+
 // 行为：owner 与配置账号一致 → 不产生 mismatch 状态、不触发回调。
 func TestAccountMatchNoMismatchStateOrCallback(t *testing.T) {
 	clk := time.Unix(0, 0)

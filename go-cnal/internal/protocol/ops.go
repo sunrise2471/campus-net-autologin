@@ -3,6 +3,7 @@ package protocol
 import (
 	"errors"
 	"fmt"
+	"net"
 	"strings"
 
 	"cnal/internal/dialect"
@@ -57,7 +58,14 @@ func ParseOnlineCheck(raw string) (OnlineState, error) {
 		return OnlineState{Online: false}, nil
 	}
 	user, _ := m["username"].(string)
-	return OnlineState{Online: true, Username: strings.TrimSpace(user)}, nil
+	user = strings.TrimSpace(user)
+	// 免认证窗口实测（2026-12-10 凌晨）：门户把 username 填成客户端 IP
+	// （"10.141.53.31"）。IP 不是账号——按「归属未知」返回，否则上层会
+	// 把 IP 当账号比对，误报账号不符并触发无效切账号。
+	if net.ParseIP(user) != nil {
+		user = ""
+	}
+	return OnlineState{Online: true, Username: user}, nil
 }
 
 // truthy 把门户的布尔/数字/字符串三形态读成 bool——真实响应里 online 是数字 1。

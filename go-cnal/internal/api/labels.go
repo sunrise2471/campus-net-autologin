@@ -62,7 +62,7 @@ var reasonTexts = map[string]string{
 	"l2_observed":          "出口受限（观察）",
 	"l1_red_session_alive": "锚点异常，会话在线",
 	"dns_broken_observed":  "校园 DNS 解析异常",
-	"fake_online":          "门户会话在线，校园出口被控：重连救不了，等待恢复或换网络，可查梯子残留",
+	"fake_online":          "门户会话在线，校园出口被控：重连救不了，等待恢复或拔插网线/切热点换链路，可查梯子残留",
 	"account_mismatch":     "在线账号与当前配置不符（守护会尝试自动切回）",
 	"session_dead":         "会话不在线",
 	"portal_down":          "认证服务器不可达",

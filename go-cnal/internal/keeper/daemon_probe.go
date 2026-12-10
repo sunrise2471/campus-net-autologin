@@ -1,7 +1,6 @@
 package keeper
 
 import (
-	"fmt"
 	"strings"
 	"time"
 )
@@ -96,6 +95,19 @@ func (d *Daemon) probeSessionOnce(now time.Time) (known, alive bool) {
 //
 // 回调在锁外调用，且必须立即返回（app 层异步单飞执行切账号）。
 func (d *Daemon) observeSession(now time.Time, st SessionState) {
+	// 免认证窗口内门户不维护真实会话：online_check 可能把 username 填成
+	// 客户端 IP（2026-12-10 凌晨实测 "10.141.53.31"）或残留旧值，且窗口内
+	// 登录不被受理（Task 'NOAUTH:*' not taken）——归属读数不可信也不可纠正。
+	// 整窗不判账号不符，否则会误报数小时并踢出一次无效切账号。
+	if d.inFreeWindow() {
+		d.mu.Lock()
+		d.onlineUser = ""
+		d.acctMismatch = false
+		d.mismatchNextAt = time.Time{}
+		d.mismatchTried = 0
+		d.mu.Unlock()
+		return
+	}
 	// 配置账号的读取走 app 注入函数（它自己加锁），不放在 d.mu 里调用——
 	// 两类锁的获取顺序保持单向。
 	want := ""
@@ -134,37 +146,6 @@ func (d *Daemon) observeSession(now time.Time, st SessionState) {
 	if fire {
 		d.OnAccountMismatch(st.Owner)
 	}
-}
-
-// accountMismatchOn 账号不符结构化标记（Health Reason 判定用，加锁读）。
-func (d *Daemon) accountMismatchOn() bool {
-	d.mu.RLock()
-	defer d.mu.RUnlock()
-	return d.acctMismatch
-}
-
-// accountMismatchDetail 账号不符的状态主句（唯一出处于此）：必须点名
-// 「在线账号 A / 当前配置 B」，并给出可操作的出口（自动纠正/手动切换）。
-// 不在 mismatch 中返回空串。
-func (d *Daemon) accountMismatchDetail() string {
-	if !d.accountMismatchOn() {
-		return ""
-	}
-	d.mu.RLock()
-	online, tried := d.onlineUser, d.mismatchTried
-	d.mu.RUnlock()
-	want := ""
-	if d.ConfiguredAccount != nil {
-		want = strings.TrimSpace(d.ConfiguredAccount())
-	}
-	base := fmt.Sprintf("在线账号 %s / 当前配置 %s——会话归错账号", online, want)
-	if d.OnAccountMismatch == nil {
-		return base + "；请手动切换账号（或等待门户会话释放后重连）"
-	}
-	if tried > 0 {
-		return base + "；已触发自动切回（失败按 15 分钟退避重试，也可手动切换账号）"
-	}
-	return base + "；准备自动切回（也可手动切换账号）"
 }
 
 // userPathInterval 用户路径读数节流（5s）：系统栈锚点是展示读数，不是心跳；
@@ -247,7 +228,7 @@ func (d *Daemon) sessionAliveL1RedDetail() string {
 	if d.userPathRedLong() {
 		// 主状态词「会话在线｜出口被控」由 fake_online reason 覆盖进 Label；
 		// detail 讲细节与指引，首段不与 Label 重复（MenuLine 只取首段）。
-		return "锚点+用户路径持续红≥10 分钟（会话由 online_check 独立核实）｜重连救不了：等待恢复或换网络，可查梯子残留"
+		return "锚点+用户路径持续红≥10 分钟（会话由 online_check 独立核实）｜重连救不了：等待恢复，或拔插网线/切热点换链路（换源通常立即恢复），可查梯子残留"
 	}
 	base := "认证在线（锚点异常，会话正常）"
 	if extra := d.onlineDetail(false); extra != "" {

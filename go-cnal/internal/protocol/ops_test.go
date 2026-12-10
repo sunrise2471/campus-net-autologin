@@ -24,6 +24,28 @@ func TestParseOnlineCheckReportsOwner(t *testing.T) {
 	}
 }
 
+// 行为：online_check 在免认证窗口把 username 填成客户端 IP（2026-12-10 凌晨
+// 实测 "10.141.53.31"）→ IP 不是账号，按「归属未知」处理，绝不交给上层
+// 去比对账号（否则误报账号不符、触发无效切账号）。
+func TestParseOnlineCheckDropsIPAsUsername(t *testing.T) {
+	for _, raw := range []string{
+		`{"success":true, "online":1, "username":"10.141.53.31"}`,
+		`{"success":true, "online":1, "username":" 172.29.153.208 "}`,
+		`{"success":true, "online":1, "username":"2001:db8::1"}`,
+	} {
+		st, err := ParseOnlineCheck(raw)
+		if err != nil {
+			t.Fatalf("%s 应能解析: %v", raw, err)
+		}
+		if !st.Online {
+			t.Errorf("%s 应判在线", raw)
+		}
+		if st.Username != "" {
+			t.Errorf("%s：IP 不得当成账号归属，实际 %q", raw, st.Username)
+		}
+	}
+}
+
 // 行为：online:0 → 不在线且无归属，不误报账号。
 func TestParseOnlineCheckOffline(t *testing.T) {
 	for _, raw := range []string{
