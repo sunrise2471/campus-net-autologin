@@ -15,8 +15,11 @@ import (
 func updateIniFields(values map[string]string) error {
 	allowed := map[string]bool{"username": true, "server": true, "free_windows": true,
 		"campus_dns": true, "auto_reconnect": true, "multi_channel": true,
-		"bind_ip": true,
-		"login_path": true} // login_path 只由首跑探测补默认，面板不提交
+		// auto_account_correct（2026-12-10 事故后默认关）：面板热改要能落盘，
+		// 否则重启后开关回到默认，用户以为没保存成功。
+		"auto_account_correct": true,
+		"bind_ip":             true,
+		"login_path":          true} // login_path 只由首跑探测补默认，面板不提交
 	// 面板高级设置区复用同一份键集合：不在这里再抄一遍白名单（漏一个键
 	// 会让面板保存显示成功、ini 却没变化）。
 	for k := range advancedKeeperKeys {

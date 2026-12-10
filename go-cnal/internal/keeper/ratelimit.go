@@ -24,6 +24,10 @@ func NewRateLimit(cap int, window, pause time.Duration, now func() time.Time) *R
 	return &RateLimit{cap: cap, window: window, pause: pause, now: now}
 }
 
+// Cap 窗口内允许的次数上限（只读）。用于把闸门状态如实回报给用户——
+// 「额度用尽」是用户能理解、能据此等待的原因，不是内部细节。
+func (r *RateLimit) Cap() int { return r.cap }
+
 // AllowAutoLogin 必须在**登录之前**调用：只在登录后记账时，每个停时周期
 // 都会多放行一次（Python 侧 t40 实测拆完常量仍 10 次/小时）。
 func (r *RateLimit) AllowAutoLogin() bool {

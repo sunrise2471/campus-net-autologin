@@ -63,7 +63,10 @@ func newAPI(cfg *daemonConfig, p *plumbing, d *keeper.Daemon) *api.Server {
 			LastActionAt: lastAt,
 			Extra: map[string]bool{"session_dead": sessionDead, "free_mode": freeMode,
 				"auto_reconnect": d.AutoReconnectOn(),
-				"multi_channel":  d.MultiChannelOn()},
+				"multi_channel":  d.MultiChannelOn(),
+				// 错账号自动纠正（2026-12-10 事故后默认关）：面板要能看见
+				// 当前是否开着，免得用户以为「自动纠正没生效」是 bug。
+				"auto_account_correct": d.AutoAccountCorrectOn()},
 		}
 		if p.portal != nil {
 			info := p.bindingInfo()
@@ -125,6 +128,9 @@ func newAPI(cfg *daemonConfig, p *plumbing, d *keeper.Daemon) *api.Server {
 		// multi_channel（2026-11-20）：漏了这个键时面板保存成功但回读拿不到，
 		// 勾选被清成未勾选——用户感知「点多通道自愈再保存一直失败」。
 		view["multi_channel"] = strconv.FormatBool(d.MultiChannelOn())
+		// auto_account_correct（2026-12-10 事故后默认关）：面板要能读到
+		// 当前值并热改，否则用户只能改 ini 重启才能开/关它。
+		view["auto_account_correct"] = strconv.FormatBool(d.AutoAccountCorrectOn())
 		view["bind_ip"] = cfg.BindIP
 		return view
 	}
@@ -173,6 +179,15 @@ func newAPI(cfg *daemonConfig, p *plumbing, d *keeper.Daemon) *api.Server {
 				advanced[k] = v
 			}
 		}
+		// 布尔常用键的值域必须校验：非法值落盘后重启会报错，而面板此刻
+		// 显示保存成功——用户拿到的是「保存了但启动失败」的静默故障。
+		for _, k := range []string{"auto_account_correct", "auto_reconnect", "multi_channel"} {
+			if v, ok := values[k]; ok {
+				if _, err := parseConfigBool(k, v); err != nil {
+					return err
+				}
+			}
+		}
 		return validateAdvancedConfig(advanced)
 	}
 	a.SaveConfig = func(values map[string]string) error {
@@ -186,6 +201,10 @@ func newAPI(cfg *daemonConfig, p *plumbing, d *keeper.Daemon) *api.Server {
 		}
 		if v, ok := values["multi_channel"]; ok {
 			d.SetMultiChannel(v == "true" || v == "1" || v == "on")
+		}
+		if v, ok := values["auto_account_correct"]; ok {
+			// 错账号自动纠正（2026-12-10 事故后默认关）：热改，即时生效。
+			d.SetAutoAccountCorrect(v == "true" || v == "1" || v == "on")
 		}
 		if v, ok := values["free_windows"]; ok {
 			d.SetFreeWindows(v) // 内存与 ini 同时到位，面板回读也是新值

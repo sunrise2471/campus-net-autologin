@@ -15,6 +15,10 @@ import (
 
 // accountDaemon 造一台账号归属场景的守护：L1 绿、门户可达，会话读数由
 // alive 闭包给出，配置账号固定 want。
+//
+// 自动纠正开关**显式打开**：本文件测的是纠正机制本身（退避窗口、哨兵
+// 复核、归属判定），机制要不要默认启用是另一件事（默认关，见
+// daemon_account_freeze_test.go 与 app 层的 auto_account_correct 开关）。
 func accountDaemon(clk *time.Time, want string, alive func() SessionState) *Daemon {
 	d := NewDaemon("")
 	d.Now = func() time.Time { return *clk }
@@ -22,6 +26,7 @@ func accountDaemon(clk *time.Time, want string, alive func() SessionState) *Daem
 	d.PortalAlive = func() bool { return true }
 	d.ConfiguredAccount = func() string { return want }
 	d.SessionAlive = func() (SessionState, error) { return alive(), nil }
+	d.SetAutoAccountCorrect(true)
 	return d
 }
 
@@ -267,6 +272,7 @@ func TestAlreadyOnlineSentinelDetectsWrongOwner(t *testing.T) {
 	}
 	d.Login = func() (string, error) { return "您已在线，请勿再次认证", nil }
 	d.OnAccountMismatch = func(string) { calls++ }
+	d.SetAutoAccountCorrect(true) // 本测试测哨兵复核发现错账号的纠正路径
 
 	d.Tick()
 	if calls != 1 {

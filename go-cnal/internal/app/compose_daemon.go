@@ -13,11 +13,16 @@ import (
 func newDaemon(cfg daemonConfig, p *plumbing) *keeper.Daemon {
 	d := keeper.NewDaemon(cfg.FreeWindows)
 	d.SetAutoReconnect(cfg.AutoReconnect)                 // ini 初始开关（面板/托盘可热改）
+	d.SetAutoAccountCorrect(cfg.AutoAccountCorrect)       // ini 初始开关（默认关：守护不主动动网络）
 	d.SetResponseMarks(cfg.Response)                      // [response] 词表（启动前）
 	d.SetBackoff(cfg.RejectBackoff, cfg.TransientBackoff) // 退避可配（启动前）
 	// 当前配置账号：内存指向源（面板热切换同步更新），内核不读 ini。
 	// 账号归属判定（2026-12-09）：在线账号非空且 != 它 → account_mismatch。
 	d.ConfiguredAccount = iniUsername
+	// 门户拒绝原文 → 内核账号级冻结闸门（2026-12-10 事故）：切号路径报的
+	// 冻结原先不通知内核，冻结期内守护仍按 15 分钟周期重试切号，冻结越撞
+	// 越深；冻结是账号级的，同账号的其它设备跟着一起断网。
+	p.noteRejection = d.NoteAccountRejection
 	// 物理 v4 源变化（重发现/注入重绑）→ 下一拍立即重核会话归属，不等 60s
 	// 节流——旧源的门户读数不能冒充新源的会话真值。
 	p.onSourceChanged = d.RequestSessionCheck

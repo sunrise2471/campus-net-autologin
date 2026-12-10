@@ -67,11 +67,15 @@ func (d *Daemon) Health() HealthView {
 		h.Auth = AuthOnline
 		h.Reason = "online"
 		// 结构化判定（2026-11-22 复盘修复项 2）：不再 Contains(detail,"锚点异常")
-		// 文本反推——改文案静默丢 Reason 的脆弱机制。优先级：account_mismatch
-		//（2026-12-09：在线账号不是配置账号，最该先纠正）> fake_online（三读数
+		// 文本反推——改文案静默丢 Reason 的脆弱机制。优先级：account_frozen
+		//（账号被门户限频冻结：会话还活着但门户不受理新登录，且同账号的其它
+		// 设备一起失效——2026-12-10 事故，最需要点破）> account_mismatch
+		//（2026-12-09：在线账号不是配置账号）> fake_online（三读数
 		// 组合，最需行动指引）> l1_red > l2_observed > dns_broken（l2 在前：
 		// 受限保留窗口与 dns_broken 并存时，更严重的受限胜出）。
-		if d.accountMismatchOn() {
+		if d.AccountFrozen() {
+			h.Reason = "account_frozen"
+		} else if d.accountMismatchOn() {
 			h.Reason = "account_mismatch"
 		} else if d.fakeOnline() {
 			h.Reason = "fake_online"
@@ -105,6 +109,11 @@ func (d *Daemon) Health() HealthView {
 		if strings.Contains(detail, "本地节流") || strings.Contains(detail, "节流中（防风暴）") {
 			h.Auth = AuthUnknown
 			h.Reason = "local_throttle"
+		} else if d.AccountFrozen() {
+			// 账号级冻结必须与「门户普通拒绝」区分开：冻结期间同账号的其它
+			// 设备也会一起失效，用户看到的却是「用户名或密码错误」——
+			// 不点破的话，用户会去改密码（真机 2026-12-10 教训）。
+			h.Reason = "account_frozen"
 		}
 	case StatePaused, StateFreeWindow:
 		h.Reason = "no_action"

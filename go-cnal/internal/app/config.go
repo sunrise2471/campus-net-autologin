@@ -45,6 +45,16 @@ type daemonConfig struct {
 	FreeWindows   string
 	Username      string // 当前账号（多账号切换 = 改它 + 读对应凭据）
 	AutoReconnect bool   // 自动重连开关（false = 只探测报状态，不自动登录）
+	// AutoAccountCorrect 错账号自动纠正开关（2026-12-10 事故）：默认**关**。
+	//
+	// 自动纠正是**破坏性**动作——它会注销旧会话再重登。而「门户在线账号 ≠
+	// 配置账号」这个前提在多设备场景下不一定意味着本机挂错了：另一台设备
+	// 用别的账号登录同一出口时，读数会变，纠正在那种场景下会去注销别人
+	// 正在用的会话。真机事故（2026-12-10）：自动纠正连续切号 27 次把账号
+	// 打进门户反暴力冻结，冻结是账号级的 → 电脑与手机一起断网。
+	//
+	// 默认关 = 守护不主动动网络；用户要纠正时自己在面板点「切换账号」。
+	AutoAccountCorrect bool
 	// MultiChannel 通道级自愈开关（2026-11-20 双通道 M2）：默认**关**
 	// （沿用 11-19「旁路只观察不登录」纪律）；开启后未认证的物理通道
 	// 各自登录，与主链路共用账号级预算（8 次/小时 + 30s 间隔）。
@@ -206,6 +216,14 @@ func loadDaemonConfig(path string) (daemonConfig, error) {
 			c.DualStack = v == "true" || v == "1" || v == "on"
 		case "auto_reconnect":
 			c.AutoReconnect = !(v == "false" || v == "0" || v == "off")
+		case "auto_account_correct":
+			// 非法值必须报错：静默回落会让用户以为开关生效了（它决定守护
+			// 会不会主动注销会话）。
+			b, err := parseConfigBool(k, v)
+			if err != nil {
+				return daemonConfig{}, err
+			}
+			c.AutoAccountCorrect = b
 		case "multi_channel":
 			// 默认关：只有显式打开才启用通道级登录（保守方向）。
 			c.MultiChannel = v == "true" || v == "1" || v == "on"

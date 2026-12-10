@@ -33,6 +33,12 @@ func (d *Daemon) accountMismatchDetail() string {
 	if d.OnAccountMismatch == nil {
 		return base + "；请手动切换账号（或等待门户会话释放后重连）"
 	}
+	if !d.AutoAccountCorrectOn() {
+		// 自动纠正已关（2026-12-10 事故后的默认）：纠正会注销旧会话再重登，
+		// 多设备场景下那会踢掉别人正在用的会话——所以默认不动网络，
+		// 由用户显式决定。状态必须说清出路。
+		return base + "；自动纠正已关闭（不自动切账号，避免影响其它设备）——可手动切换账号"
+	}
 	if tried > 0 {
 		return base + "；已触发自动切回（失败按 15 分钟退避重试，也可手动切换账号）"
 	}

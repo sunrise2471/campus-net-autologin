@@ -90,6 +90,10 @@ func (d *Daemon) loginSucceeded(now time.Time, resp string, wasDead bool) {
 	d.freeStreak = 0
 	d.invalidateSessionCache() // 登录后会话已变：下次 L1 红须重新问门户
 	d.RecordAction("自动登录")     // 动作时间线（2026-11-21 决议 C）：门户受理了这次登录
+	// 记下「这份凭据刚被门户接受过」：下一��门户若回含糊的凭据错误，
+	// 凭据没变 → 失败原因不可能是密码（2026-12-10 事故：14:06 成功、
+	// 14:23 回「用户名或密码错误」，用户以为密码错了）。
+	d.lastAuthOK = now
 	d.suspect++
 	if d.suspect >= suspectLimit {
 		d.rejectUntil = now.Add(d.rejectBackoff)
@@ -137,7 +141,7 @@ func (d *Daemon) loginFailed(now time.Time, err error, l1 bool) {
 	if frozen, wait := freezeWait(err.Error(), d.marks, d.rejectBackoff); frozen {
 		d.frozenUntil = now.Add(wait)
 		d.rejectUntil = now.Add(wait)
-		d.setState(StateRejected, err.Error())
+		d.setState(StateRejected, rejectDetail(err.Error(), true, d.lastAuthOK, now))
 		return
 	}
 	// 速率闸门（app 层哨兵）：Python 显示 offline 而非 rejected。
@@ -159,7 +163,10 @@ func (d *Daemon) loginFailed(now time.Time, err error, l1 bool) {
 			return
 		}
 	}
-	d.setState(StateRejected, err.Error())
+	// 文案解读（2026-12-10 事故）：门户的含糊拒绝不得原样断言成「密码错」——
+	// 用户据此去改密码，改完还是不通。有证据（同一凭据刚成功过）时直接
+	// 点明「不是密码问题」。
+	d.setState(StateRejected, rejectDetail(err.Error(), false, d.lastAuthOK, now))
 }
 
 // classifyRejection 拒绝分类：瞬态错误短退避（连续 5 次升级长退避），

@@ -42,6 +42,11 @@
 | status 只读且不猜端点 | `TestStatusReportNoDaemon` + `TestReadRuntimeFileRejectsIncomplete` + `TestDispatchStatusAliases` |
 | 异校登录表单三路同源 | `TestParseFormRejectsInvalid` + `TestLoginActionUsesConfiguredForm` + `TestDoRebindUsesConfiguredForm` |
 | 切账号先注销再认证且降级不静默 | `TestSwitchAccountReleasesBeforeAuthenticating` + `TestSwitchAccountRejectsMissingPassword` + `TestDoReportsV6DegradedOnHandshakeFail` |
+| **切号路径也过账号级速率闸门**（2026-12-10 事故：绕过闸门可无限打门户 → 账号被撞进反暴力冻结 → 冻结是账号级 → 双设备一起断网） | `TestSwitchAccountRespectsAccountRateLimit` + `TestSwitchAccountRateLimitDoesNotReleaseSessions`（闸门检查必须在注销之前） |
+| **账号级冻结期间不重试、不重登**（切号路径的冻结也要建闸；冻结期内纠正/登录都停手） | `TestAccountFreezeStopsAutoCorrectionUntilExpiry` + `TestAccountFreezeRecordedFromCorrectionPath` |
+| **拒绝文案不把含糊门户原文断言成密码错**（"用户名或密码错误"在限频/别处登录/会话抖动下都会出现） | `TestCredentialRejectionDoesNotBlamePassword` + `TestRecentSuccessRulesOutPasswordError` + `TestFrozenRejectionExplainsAccountScope` |
+| **错账号自动纠正默认关且可控**（纠正是破坏性动作；"在线账号≠配置账号"在多设备场景下不成立） | `TestConfigAutoAccountCorrectDefaultOff` + `TestAutoAccountCorrectOffOnlyReportsMismatch` + `TestAutoAccountCorrectSurvivesReload` |
+| **不得臆断"门户按源 IP 记会话所以多设备互斥"**（本校同账号多设备可并存，已实测否证） | `docs/2026-12-10-账号冻结导致双设备断网复盘.md` §被否证的假设 |
 | 异校判定层覆盖度不静默回退 | `TestCorpusReplayDefaultMarksSufficient` + `TestCorpusReplayMarksOverrideNecessaryAndSufficient` + `TestCorpusReplayUnfixableGapsAreReal`（覆盖度漂移即红；语料与来源见 `docs/corpus-异校响应语料.md`） |
 
 ## 路标

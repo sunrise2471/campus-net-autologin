@@ -132,11 +132,26 @@ func (d *Daemon) observeSession(now time.Time, st SessionState) {
 		d.mu.Unlock()
 		return
 	}
+	// 账号级冻结期内**不得**触发自动纠正（2026-12-10 事故）：冻结是门户侧
+	// 的账号状态，此时切号 = 再打一次门户 = 冻结窗口更深、且同账号的其它
+	// 设备一起失效。只报状态，等冻结闸到期再纠正。
+	if d.Now().Before(d.frozenUntil) {
+		d.acctMismatch = true
+		d.mu.Unlock()
+		return
+	}
 	if !d.acctMismatch {
 		// 新事件：上次失败尝试的退避不压新账号的纠正（可能刚手动切过账号）。
 		d.mismatchNextAt = time.Time{}
 	}
 	d.acctMismatch = true
+	// 自动纠正开关关闭（2026-12-10 事故）：只报状态，**不**触发切号回调——
+	// 回调是破坏性动作（注销旧会话再重登），多设备场景下那会踢掉别人
+	// 正在用的会话。语义见 daemon_account_correct.go。
+	if !d.autoAccountCorrect.Load() {
+		d.mu.Unlock()
+		return
+	}
 	fire := d.OnAccountMismatch != nil && !now.Before(d.mismatchNextAt)
 	if fire {
 		d.mismatchNextAt = now.Add(accountMismatchBackoff)

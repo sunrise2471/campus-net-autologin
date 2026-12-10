@@ -104,6 +104,8 @@ type Daemon struct {
 	// 报状态、不自动登录（手动重连走独立路径不受限）。默认开。并发：Tick 在后台
 	// goroutine 读、面板/托盘开关在回路 goroutine 写 → 原子（读写走方法对）。
 	autoReconnect atomic.Bool
+	// autoAccountCorrect 「错账号自动纠正」开关（2026-12-10 事故）：默认关。
+	autoAccountCorrect atomic.Bool
 	// multiChannel 通道级自愈开关（2026-11-20 双通道 M2）：默认**关**
 	// （沿用 11-19「旁路只观察不登录」的保守纪律）。开启后通道登录与主链路
 	// 共用账号级预算（见 channel_login.go）。
@@ -137,6 +139,7 @@ type Daemon struct {
 	transientStreak int // 连续瞬态错误次数（达 5 升级长退避）
 
 	lastLogin    time.Time // 最近一次登录尝试时刻（LOGIN_MIN_INTERVAL 闸）
+	lastAuthOK   time.Time // 最近一次登录被门户接受的时刻（解读含糊拒绝用）
 	rejectUntil  time.Time // 登录退避截止时刻
 	frozenUntil  time.Time // 门户限频冻结闸截止（独立于退避，flux 复活不清除）
 	suspect      int       // 连续「登录成功但没修好」计数（熔断用）
@@ -334,12 +337,7 @@ func (d *Daemon) Tick() {
 		return
 	}
 	// 登录风暴三闸（Python tick 同序：退避先于全局节流）。
-	if now.Before(d.rejectUntil) || now.Before(d.frozenUntil) {
-		d.setState(StateRejected, "退避中：上次登录未修好问题，暂停重连")
-		return
-	}
-	if d.lastLogin.Add(loginMinInterval).After(now) {
-		d.setState(StateRejected, "自动登录已暂停（本地节流，30 秒后重试）")
+	if d.loginGateClosed(now) {
 		return
 	}
 	// 重连点：离线拍（锚点红真掉线 / 会话判死假在线落到此）。成功点亮在线

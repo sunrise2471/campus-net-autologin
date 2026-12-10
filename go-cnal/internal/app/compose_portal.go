@@ -60,6 +60,9 @@ type plumbing struct {
 	action        *keeper.LoginAction
 	rl            *keeper.RateLimit
 	rd            *rediscoverer // bind_ip 手工钉源 / 安卓注入源时为 nil
+	// noteRejection 把门户拒绝原文交给内核（据此建立账号级冻结闸门）。
+	// 由 newDaemon 之后接线；nil = 不通知（测试替身/早期装配）。
+	noteRejection func(msg string)
 	// bindable 绑源自检缝（2026-11-23 过夜缺陷）：DNS 结果在 TTL 缓存里、
 	// 但网卡 IP 被 ROM 摘掉时 dialer 仍会 bind 失败；选路前自检一次，失效
 	// 等同源失效处理（清门户缓存 + 触发 rd + 转系统栈）。nil = 旧语义（不检）。
