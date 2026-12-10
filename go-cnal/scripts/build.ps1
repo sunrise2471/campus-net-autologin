@@ -1,5 +1,5 @@
 # 打包脚本更新：cnalw 链接图标资源（syso 随 go build 自动生效）。
-param([string]$Version = "2.4.4-go")
+param([string]$Version = "2.4.5-go")
 $ErrorActionPreference = "Stop"
 
 $go = "C:\Program Files\Go\bin\go.exe"

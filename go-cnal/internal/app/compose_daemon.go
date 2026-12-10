@@ -23,6 +23,15 @@ func newDaemon(cfg daemonConfig, p *plumbing) *keeper.Daemon {
 	// 物理 v4 源变化（重发现/注入重绑）→ 下一拍立即重核会话归属，不等 60s
 	// 节流——旧源的门户读数不能冒充新源的会话真值。
 	p.onSourceChanged = d.RequestSessionCheck
+	// 定期跟随内核路由偏好源（2026-12-10 事故）：守护不能一直捆在旧卡上——
+	// 新插网线/切网后 Windows 默认路由已换，用户流量走了另一条链路，守护却
+	// 还在盯旧卡（状态全绿但用户上不了网）。rd 只在自动发现路径存在；bind_ip
+	// 与安卓注入源是用户/平台显式选择，不抢方向盘。回调须立即返回，探测放异步。
+	d.OnSourceAudit = func() {
+		if p.rd != nil {
+			go p.rd.force(time.Now())
+		}
+	}
 	// 流量能力（只读）：零值配置回落内核默认 10 分钟 / 80,90。
 	d.SetFluxPollInterval(cfg.FluxPollInterval)
 	if cfg.FluxWarnAt > 0 {
