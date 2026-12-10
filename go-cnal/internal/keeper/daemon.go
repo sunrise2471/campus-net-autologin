@@ -50,6 +50,11 @@ type Daemon struct {
 	// 与 OnPortalDown 分开：一个是「本地绑定坏了」，一个是「门户够不着」，
 	// 原因与重选时机不同，不合并成一个回调。
 	OnEgressInvalid func()
+	// OnSourceAudit 定期源核对缝（nil = 不做）：每 60s 一次，组合根据此跟上
+	// 内核路由偏好源（新插网线/切网后可能换卡；2026-12-10 事故：守护捆在
+	// WLAN、默认路由已切有线，状态全绿但用户上不了网）。Tick goroutine 同步
+	// 调用，必须立即返回（组合根自己异步探测）。
+	OnSourceAudit func()
 	// ProbeL2 出口策略观察（L2 DPI）：返回 "restricted"（大众站被 RST）/
 	// "ok"；nil = 未接线。只观察，绝不参与判定——对抗 DPI 属违规。
 	ProbeL2 func() string
@@ -141,6 +146,7 @@ type Daemon struct {
 	l2At         time.Time // 上次 L2 观察时刻（60s 节流）
 	sessAt       time.Time // 上次会话探针时刻（60s 节流）
 	sessRedAt    time.Time // L1 红时会话核实时刻（10s 下限）
+	srcAuditAt   time.Time // 上次定期源核对时刻（60s 节流）
 	// sessNow 跨 goroutine 的「立即核实会话」请求（物理源变化/切账号后由
 	// HTTP/重发现 goroutine 置位，Tick 消费后复位）：源 IP 换了，旧源的
 	// 60s 节流与账号读数都不再成立。
@@ -216,6 +222,8 @@ func (d *Daemon) Tick() {
 	// 多通道观察同样脱离判定：它是「别的卡是什么状态」的事实，与主链路
 	// 在线与否无关；探测异步跑，不拖心跳（见 channel.go）。
 	d.Channels.tick()
+	// 定期跟上内核路由偏好源（新插网线/切网后守护不能继续盯旧卡）。
+	d.auditSource(d.Now())
 	l1 := d.ProbeOnline()
 	if l1 {
 		d.offlineStreak = 0
@@ -344,7 +352,5 @@ func (d *Daemon) Tick() {
 	d.setState(StateOffline, "")
 }
 
-// 免认证时段的三个方法（inFreeWindow / SetFreeWindows / FreeWindowsText）
-// 住在 freewindow.go——那里是时段语义的归属；展示字段读写与开关交接在
-// daemon_view.go；动作时间线（决议 C）在 daemon_action.go——都是守 20KB
-// 提交闸的拆分，语义归属见各文件头。
+// 免认证时段与展示字段的方法分别住在 freewindow.go / daemon_view.go /
+// daemon_action.go——语义归属见各文件头。
