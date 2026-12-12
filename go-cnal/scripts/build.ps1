@@ -18,7 +18,7 @@ try {
     # 改动时实证）。rsrc 把 app.ico 编进 syso，syso 随 go build 链接进 exe。
     & $go run ./cmd/cnalw/genicon
     if ($LASTEXITCODE -ne 0) { throw "genicon 生成 app.ico 失败" }
-    $rsrc = Join-Path ((& $go env GOPATH).TrimSpace()) "bin\rsrc.exe"
+    $rsrc = Join-Path ((& $go env GOPATH).Trim()) "bin\rsrc.exe"
     if (Test-Path $rsrc) {
         & $rsrc -ico "cmd\cnalw\app.ico" -arch amd64 -o "cmd\cnalw\rsrc_windows_amd64.syso"
         if ($LASTEXITCODE -ne 0) { throw "rsrc 生成 syso 失败" }

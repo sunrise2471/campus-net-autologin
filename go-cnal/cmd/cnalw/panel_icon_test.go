@@ -10,7 +10,7 @@ import (
 // 盾牌路径用逗号分隔坐标（无空格），favicon 内嵌与 glyph 构建共用同串。
 
 func TestPanelIconsAreShield(t *testing.T) {
-	const shieldPath = "M16,2L28,6L28,18L22,29L16,30L10,29L2,18L2,6Z"
+	const shieldPath = "M16,3L27,8L27,17L21,28L16,29L11,28L5,17L5,8Z"
 	page := panelPage()
 	// favicon：内嵌 SVG 盾牌轮廓。
 	if !strings.Contains(page, shieldPath) {
@@ -22,8 +22,9 @@ func TestPanelIconsAreShield(t *testing.T) {
 	}
 
 	s := panelJS()
-	// 状态 glyph：四状态共用盾牌路径词汇（实心/环带/斜杠/心点）。
-	for _, want := range []string{shieldPath, "fill-rule"} {
+	// 状态 glyph：四状态共用盾牌路径词汇（实心/环带描边/斜杠/心点），
+	// 环带用描边圆角工艺（与 icondraw 圆角多边形同源）。
+	for _, want := range []string{shieldPath, "stroke-linejoin"} {
 		if !strings.Contains(s, want) {
 			t.Errorf("状态 glyph 缺盾牌词汇: %s", want)
 		}

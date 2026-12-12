@@ -25,19 +25,20 @@ function setGlyph(color, state) {
   const g = document.getElementById("glyph");
   g.replaceChildren();
   const shape = SHAPES[state] || "lamp";
-  // 盾牌路径（与托盘图标/internal/icondraw 同顶点，逗号分隔坐标）：
-  // 外轮廓 + 内轮廓（环带，相似缩放 0.67，与 icondraw.ringScale 同值）。
-  const OUTER = "M16,2L28,6L28,18L22,29L16,30L10,29L2,18L2,6Z";
-  const INNER = "M16,6.62L24.04,9.3L24.04,17.34L20.02,24.71L16,25.38L13.32,24.71L6.62,17.34L6.62,9.3Z";
+  // 盾牌路径（与托盘图标/internal/icondraw 同顶点，圆角盾牌）：
+  // 环带用描边（stroke-linejoin: round 圆角，与 icondraw 圆角多边形同工艺）。
+  const OUTER = "M16,3L27,8L27,17L21,28L16,29L11,28L5,17L5,8Z";
   if (shape === "solid") {
     g.appendChild(svgEl("path", { d: OUTER, fill: "currentColor" }));
     return;
   }
-  // 环带：外轮廓+内轮廓 evenodd 填充（与 icondraw 双距离场乘积等价）。
-  g.appendChild(svgEl("path", { d: OUTER + " " + INNER, "fill-rule": "evenodd", fill: "currentColor" }));
+  g.appendChild(svgEl("path", {
+    d: OUTER, fill: "none", stroke: "currentColor",
+    "stroke-width": 3.5, "stroke-linejoin": "round",
+  }));
   if (shape === "ring_slash") {
     g.appendChild(svgEl("line", {
-      x1: 8, y1: 24, x2: 24, y2: 8, stroke: "currentColor", "stroke-width": 2.4,
+      x1: 9, y1: 23, x2: 23, y2: 9, stroke: "currentColor", "stroke-width": 2.4,
     }));
   } else if (shape === "lamp") {
     g.appendChild(svgEl("circle", { cx: 16, cy: 16, r: 5, fill: "currentColor" }));

@@ -2,6 +2,9 @@
 // 托盘状态图标（cmd/cnalw）与 exe 品牌图标（cmd/cnalw/genicon）共用，
 // 保证两处同几何同源。输出为 alpha 掩码（1px 边缘抗锯齿），颜色由调用方
 // 按各自词表着色（托盘色值来自 internal/api，品牌色为 accent 常量）。
+//
+// 2026-12-12 重做：圆角多边形轮廓（顶点圆角过渡，边缘平滑）+ 比例重调
+// （肩部收窄留边距、底部更稳）——生硬折线与贴边宽肩是"歪、不精致"的根源。
 package icondraw
 
 import (
@@ -20,37 +23,27 @@ const (
 	ShapeLamp      Shape = "lamp"       // 盾环+心点（免认证/暂停/启动中）
 )
 
-// ringScale 环带内轮廓相对外轮廓的相似缩放（1=外轮廓）。相似缩放保持
-// 形状，环带在各边等宽；0.67 对应环带宽约 4px（等效半径 12.2 的盾牌）。
+// ringScale 环带内轮廓相对外轮廓的相似缩放（1=外轮廓）。
 const ringScale = 0.67
+
+// cornerR 盾牌圆角半径（32px 基准，随尺寸等比缩放）。圆角磨圆所有尖角，
+// 边缘平滑；肩部/底角/尖顶统一圆角，视觉工艺一致。
+const cornerR = 3.0
 
 // Draw 在 size×size 画布上绘制盾牌掩码（A 通道为覆盖率，RGB 未用）。
 // 几何以 32px 为基准等比缩放：16px 下尖顶与环带同步变细，256px 下同比例。
 func Draw(size int, shape Shape) *image.RGBA {
 	img := image.NewRGBA(image.Rect(0, 0, size, size))
 	k := float64(size) / 32
-	shieldVerts := func(scale float64) [][2]float64 {
-		cx, cy := 16.0, 16.0
-		outer := [][2]float64{
-			{16, 2}, {28, 6}, {28, 18}, {22, 29},
-			{16, 30}, {10, 29}, {2, 18}, {2, 6},
-		}
-		verts := make([][2]float64, len(outer))
-		for i, v := range outer {
-			verts[i] = [2]float64{(cx + (v[0]-cx)*scale) * k, (cy + (v[1]-cy)*scale) * k}
-		}
-		return verts
-	}
 	shieldDist := func(px, py, scale float64) float64 {
-		verts := shieldVerts(scale)
+		segs := shieldOutline(scale, k)
 		d := math.Inf(1)
-		for i := range verts {
-			a, b := verts[i], verts[(i+1)%len(verts)]
-			if dd := segDist(px, py, a[0], a[1], b[0], b[1]); dd < d {
+		for _, s := range segs {
+			if dd := segDist(px, py, s[0][0], s[0][1], s[1][0], s[1][1]); dd < d {
 				d = dd
 			}
 		}
-		if pointInPoly(px, py, verts) {
+		if pointInPoly(px, py, shieldVerts(scale, k)) {
 			return -d
 		}
 		return d
@@ -79,7 +72,7 @@ func Draw(size int, shape Shape) *image.RGBA {
 	case ShapeRingSlash:
 		// 斜杠线段（左下到右上），线宽 1.2k，叠加在环带上。
 		draw = func(x, y float64) uint8 {
-			slash := sdAlpha(segDist(x, y, 8*k, 24*k, 24*k, 8*k) - 1.2*k)
+			slash := sdAlpha(segDist(x, y, 9*k, 23*k, 23*k, 9*k) - 1.2*k)
 			if slash > ring(x, y) {
 				return slash
 			}
@@ -98,6 +91,78 @@ func Draw(size int, shape Shape) *image.RGBA {
 	return img
 }
 
+// shieldVerts 圆角盾牌顶点（32x32 基准，关于 x=16 对称；scale 相似缩放、
+// k 画布尺寸缩放）：
+// 尖顶 (16,3)、收肩 (27,8)/(5,8)、侧边直落 (27,17)/(5,17)、
+// 底角收口 (21,28)/(11,28)、底中 (16,29)。
+func shieldVerts(scale, k float64) [][2]float64 {
+	cx, cy := 16.0, 16.0
+	outer := [][2]float64{
+		{16, 3}, {27, 8}, {27, 17}, {21, 28},
+		{16, 29}, {11, 28}, {5, 17}, {5, 8},
+	}
+	verts := make([][2]float64, len(outer))
+	for i, v := range outer {
+		verts[i] = [2]float64{(cx + (v[0]-cx)*scale) * k, (cy + (v[1]-cy)*scale) * k}
+	}
+	return verts
+}
+
+// shieldOutline 圆角盾牌轮廓线段集：每条边两端各缩 cornerR，顶点用圆弧
+// （离散化逼近，每段 ≤22.5°）连接，与缩短边端点衔接。SDF 对线段集求
+// 最短距离。scale/k 见 shieldVerts。
+func shieldOutline(scale, k float64) [][2][2]float64 {
+	verts := shieldVerts(scale, k)
+	r := cornerR * scale * k
+	n := len(verts)
+	var segs [][2][2]float64
+	for i := range verts {
+		cur := verts[i]
+		prev := verts[(i-1+n)%n]
+		next := verts[(i+1)%n]
+		segs = append(segs, arcSegs(cur, prev, next, r)...)
+		dir := unitVec(cur, next)
+		s1 := [2]float64{cur[0] + dir[0]*r, cur[1] + dir[1]*r}
+		s2 := [2]float64{next[0] - dir[0]*r, next[1] - dir[1]*r}
+		segs = append(segs, [2][2]float64{s1, s2})
+	}
+	return segs
+}
+
+// arcSegs 顶点圆弧线段：圆心 center，半径 r，从 prev 方向转到 next 方向
+// （凸多边形内角劣弧），均匀离散化。
+func arcSegs(center, prev, next [2]float64, r float64) [][2][2]float64 {
+	a1 := math.Atan2(prev[1]-center[1], prev[0]-center[0])
+	a2 := math.Atan2(next[1]-center[1], next[0]-center[0])
+	d := a2 - a1
+	for d > math.Pi {
+		d -= 2 * math.Pi
+	}
+	for d < -math.Pi {
+		d += 2 * math.Pi
+	}
+	n := int(math.Ceil(math.Abs(d) / (math.Pi / 8))) // 每段 ≤22.5°
+	if n < 1 {
+		n = 1
+	}
+	var segs [][2][2]float64
+	prevPt := [2]float64{center[0] + r*math.Cos(a1), center[1] + r*math.Sin(a1)}
+	for i := 1; i <= n; i++ {
+		ang := a1 + d*float64(i)/float64(n)
+		pt := [2]float64{center[0] + r*math.Cos(ang), center[1] + r*math.Sin(ang)}
+		segs = append(segs, [2][2]float64{prevPt, pt})
+		prevPt = pt
+	}
+	return segs
+}
+
+// unitVec a 指向 b 的单位向量。
+func unitVec(a, b [2]float64) [2]float64 {
+	dx, dy := b[0]-a[0], b[1]-a[1]
+	l := math.Sqrt(dx*dx + dy*dy)
+	return [2]float64{dx / l, dy / l}
+}
+
 // segDist 点到线段 (x1,y1)-(x2,y2) 的最短距离。
 func segDist(px, py, x1, y1, x2, y2 float64) float64 {
 	dx, dy := x2-x1, y2-y1
@@ -112,7 +177,7 @@ func segDist(px, py, x1, y1, x2, y2 float64) float64 {
 	return math.Sqrt(ox*ox + oy*oy)
 }
 
-// pointInPoly 射线法判断点是否在多边形内。
+// pointInPoly 射线法判断点是否在多边形内（圆角不改变内外区域，用原顶点）。
 func pointInPoly(px, py float64, verts [][2]float64) bool {
 	inside := false
 	n := len(verts)
