@@ -13,9 +13,17 @@ try {
     & $go test ./...
     if ($LASTEXITCODE -ne 0) { throw "go test 未通过" }
 
-    # 图标资源随源码改动再生成（app.ico 已入库时跳过）。
-    if (-not (Test-Path "cmd\cnalw\app.ico")) {
-        & $go run ./cmd/cnalw/genicon
+    # 图标资源随源码改动再生成——每次都跑，不因 app.ico 已入库而跳过
+    # （跳过会让 genicon 的改动被旧资源掩盖，打出旧图标，2026-12-12 盾牌
+    # 改动时实证）。rsrc 把 app.ico 编进 syso，syso 随 go build 链接进 exe。
+    & $go run ./cmd/cnalw/genicon
+    if ($LASTEXITCODE -ne 0) { throw "genicon 生成 app.ico 失败" }
+    $rsrc = Join-Path ((& $go env GOPATH).TrimSpace()) "bin\rsrc.exe"
+    if (Test-Path $rsrc) {
+        & $rsrc -ico "cmd\cnalw\app.ico" -arch amd64 -o "cmd\cnalw\rsrc_windows_amd64.syso"
+        if ($LASTEXITCODE -ne 0) { throw "rsrc 生成 syso 失败" }
+    } else {
+        Write-Warning "rsrc 不可用，沿用已入库 syso"
     }
 
     New-Item -ItemType Directory -Force -Path dist | Out-Null

@@ -4,103 +4,46 @@ import (
 	"bytes"
 	"encoding/binary"
 	"fmt"
-	"image"
 	"image/color"
 	"image/png"
-	"math"
 	"strconv"
+
+	"cnal/internal/icondraw"
 )
 
-// 托盘图标：状态色圆点 ICO，PNG-in-ICO 封装（Vista+ 支持），纯 stdlib——
+// 托盘图标：状态色盾牌 ICO，PNG-in-ICO 封装（Vista+ 支持），纯 stdlib——
 // 托盘不引图像库。色值来自 internal/api 词表（与 Python 守护同源）。
+// 盾牌为品牌符号：几何绘制在 internal/icondraw（与 exe 品牌图标同源），
+// 此处只负责着色（状态色）与封装。内部状态编码见 icondraw.Shape。
 
 // iconSize 图标边长（像素）。
 const iconSize = 32
 
-// stateIcon 生成状态色实心圆点 ICO（旧签名，等价 solid 形状）。
+// stateIcon 生成状态色实心盾牌 ICO（旧签名，等价 solid 形状）。
 func stateIcon(colorHex string) ([]byte, error) {
 	return stateIconShape(colorHex, "solid")
 }
 
-// stateIconShape 按形状生成状态图标（规格 §13.2：颜色不得是唯一载体）：
-// solid=实心圆（在线）、ring=圆环（离线/门户不可达）、ring_slash=圆环+斜杠
-// （登录被拒）、lamp=环+心点（免认证/暂停/启动中，Python 守护状态灯同款）。
+// stateIconShape 按形状生成状态色盾牌 ICO（规格 §13.2：颜色不得是唯一载体）：
+// solid=实心盾（在线）、ring=盾环（离线/门户不可达）、ring_slash=盾环+斜杠
+// （登录被拒）、lamp=盾环+心点（免认证/暂停/启动中，Python 守护状态灯同款）。
 func stateIconShape(colorHex, shape string) ([]byte, error) {
 	c, err := parseHexColor(colorHex)
 	if err != nil {
 		return nil, err
 	}
-	img := image.NewRGBA(image.Rect(0, 0, iconSize, iconSize))
-	cx, cy := float64(iconSize)/2, float64(iconSize)/2
-	// 距离场抗锯齿：alpha 沿边缘 1px 渐变（与原实心圆同法）。
-	sdf := func(x, y float64) float64 {
-		dx, dy := x+0.5-cx, y+0.5-cy
-		return math.Sqrt(dx*dx + dy*dy)
-	}
-	coverage := func(dist, outer, inner float64) uint8 {
-		switch {
-		case dist > outer+1:
-			return 0
-		case dist > outer:
-			return uint8(255 * (outer + 1 - dist))
-		case inner >= 0 && dist < inner-1:
-			return 0 // 环内镂空
-		case inner >= 0 && dist < inner:
-			return uint8(255 * (dist - inner + 1))
-		default:
-			return 255
-		}
-	}
-	var draw func(x, y int) uint8
-	switch shape {
-	case "solid":
-		draw = func(x, y int) uint8 { return coverage(sdf(float64(x), float64(y)), 12, -1) }
-	case "lamp":
-		// 空闲态=环+心点（Python 守护状态灯同款，app.py create_oval 画法）：
-		// 小实心点在 16px 托盘缩放后仅 ~3px 灰点，肉眼近乎不可见
-		// （2026-11-08 用户实证"啥都看不到"；判据见 TestIdleIconVisibleAtTraySize）。
-		draw = func(x, y int) uint8 {
-			d := sdf(float64(x), float64(y))
-			if d <= 6 {
-				if d > 5 {
-					return uint8(255 * (6 - d))
-				}
-				return 255 // 心点
-			}
-			return coverage(d, 12, 8) // 环
-		}
-	case "ring":
-		draw = func(x, y int) uint8 { return coverage(sdf(float64(x), float64(y)), 12, 8) }
-	case "ring_slash":
-		draw = func(x, y int) uint8 {
-			px, py := float64(x)+0.5, float64(y)+0.5
-			a := coverage(sdf(float64(x), float64(y)), 12, 8)
-			// 斜杠线段 (8,24)-(24,8)（左下到右上），距线 1.2px 内覆盖。
-			seg := slashDist(px, py, 8, 24, 24, 8)
-			var s uint8
-			switch {
-			case seg > 1.2+1:
-				s = 0
-			case seg > 1.2:
-				s = uint8(255 * (1.2 + 1 - seg))
-			default:
-				s = 255
-			}
-			if s > a {
-				return s
-			}
-			return a
-		}
+	switch icondraw.Shape(shape) {
+	case icondraw.ShapeSolid, icondraw.ShapeRing, icondraw.ShapeRingSlash, icondraw.ShapeLamp:
 	default:
 		return nil, errUnknownShape
 	}
+	img := icondraw.Draw(iconSize, icondraw.Shape(shape))
+	// 掩码着色：A 通道保留几何覆盖率，RGB 换状态色。
 	for y := 0; y < iconSize; y++ {
 		for x := 0; x < iconSize; x++ {
-			a := draw(x, y)
-			if a == 0 {
-				continue
+			if a := img.RGBAAt(x, y).A; a > 0 {
+				img.SetRGBA(x, y, color.RGBA{R: c.R, G: c.G, B: c.B, A: a})
 			}
-			img.SetRGBA(x, y, color.RGBA{R: c.R, G: c.G, B: c.B, A: a})
 		}
 	}
 	var pngBuf bytes.Buffer
@@ -108,20 +51,6 @@ func stateIconShape(colorHex, shape string) ([]byte, error) {
 		return nil, err
 	}
 	return wrapIco(pngBuf.Bytes(), iconSize)
-}
-
-// slashDist 点到线段 (x1,y1)-(x2,y2) 的最短距离。
-func slashDist(px, py, x1, y1, x2, y2 float64) float64 {
-	dx, dy := x2-x1, y2-y1
-	l2 := dx*dx + dy*dy
-	t := ((px-x1)*dx + (py-y1)*dy) / l2
-	if t < 0 {
-		t = 0
-	} else if t > 1 {
-		t = 1
-	}
-	ox, oy := px-(x1+t*dx), py-(y1+t*dy)
-	return math.Sqrt(ox*ox + oy*oy)
 }
 
 // errUnknownShape 未知形状（调用方决定是否致命）。

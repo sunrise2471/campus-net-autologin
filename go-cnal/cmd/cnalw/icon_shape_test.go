@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"image"
 	"image/png"
 	"testing"
 )
@@ -73,6 +74,62 @@ func TestIdleIconVisibleAtTraySize(t *testing.T) {
 	total := (b.Max.X - b.Min.X) * (b.Max.Y - b.Min.Y)
 	if coverage := n * 100 / total; coverage < 25 {
 		t.Errorf("空闲态图标覆盖率 %d%% < 25%%，16px 托盘上不可见", coverage)
+	}
+}
+
+// 行为：四状态图标统一盾牌轮廓（品牌符号与状态编码的载体；§13.2 颜色
+// 不得是唯一载体，形状编码保留在盾牌内部：实心/环/斜杠/心点）。
+// 盾牌几何特征与圆点可分：顶部尖顶为实心区（圆点在此只有抗锯齿边缘）、
+// 底部两角收口（左下/右下角区无像素）。
+func TestStateIconsAreShieldShaped(t *testing.T) {
+	decode := func(shape string) image.Image {
+		ico, err := stateIconShape("#4f9d63", shape)
+		if err != nil {
+			t.Fatalf("%s 生成失败: %v", shape, err)
+		}
+		img, err := png.Decode(bytes.NewReader(ico[22:]))
+		if err != nil {
+			t.Fatalf("%s 解码失败: %v", shape, err)
+		}
+		return img
+	}
+	// 实心像素（16 位 alpha > 50000）：区分"内部实心区"与"抗锯齿边缘渐变"
+	// （边缘渐变约 32639，实心 65535）——圆在顶部行只有低透明边缘像素，
+	// 盾牌尖顶处是实心区。
+	hasSolidPixel := func(img image.Image, x0, x1, y0, y1 int) bool {
+		for y := y0; y < y1; y++ {
+			for x := x0; x < x1; x++ {
+				if _, _, _, a := img.At(x, y).RGBA(); a > 50000 {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	// 任意像素：底部两角收口检测（角区有像素即说明轮廓未收口）。
+	hasPixel := func(img image.Image, x0, x1, y0, y1 int) bool {
+		for y := y0; y < y1; y++ {
+			for x := x0; x < x1; x++ {
+				if _, _, _, a := img.At(x, y).RGBA(); a > 0 {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	for _, shape := range []string{"solid", "ring", "ring_slash", "lamp"} {
+		img := decode(shape)
+		// 尖顶检测收在画布顶部行（y∈[1,4)）：圆点圆顶在 y=4，此区只有
+		// 低透明边缘像素；盾牌尖顶顶点在 y=2，此区是实心区——可分特征。
+		if !hasSolidPixel(img, 15, 18, 1, 4) {
+			t.Errorf("%s：顶部尖顶无实心像素，不是盾牌轮廓", shape)
+		}
+		if hasPixel(img, 0, 3, 25, 32) {
+			t.Errorf("%s：左下角有像素，盾牌底部未收口", shape)
+		}
+		if hasPixel(img, 29, 32, 22, 32) {
+			t.Errorf("%s：右下角有像素，盾牌底部未收口", shape)
+		}
 	}
 }
 

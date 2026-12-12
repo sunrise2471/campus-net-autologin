@@ -18,12 +18,16 @@
 
 ## 状态→颜色+形状（颜色不得是唯一载体，规格 §13.2）
 
+盾牌为品牌符号（2026-12-12）：外轮廓统一盾牌，内部保留状态编码。
+几何绘制单一出处 `internal/icondraw`（托盘状态图标与 exe 品牌图标同源），
+面板 favicon/glyph 用同顶点 SVG 路径。
+
 | 状态 | 颜色 | 形状 |
 |---|---|---|
-| online | accent 绿 | 实心圆 |
-| offline / portal_down | warn 橙 | 圆环（空心） |
-| rejected | danger 红 | 圆环+斜杠 |
-| free_window / paused / starting | idle 灰 | 状态灯（环+心点，Python 守护同款） |
+| online | accent 绿 | 实心盾 |
+| offline / portal_down | warn 橙 | 盾环（空心） |
+| rejected | danger 红 | 盾环+斜杠 |
+| free_window / paused / starting | idle 灰 | 盾环+心点（状态灯，Python 守护同款） |
 
 - **面板状态点颜色取回路 `s.color`，不抄本地词表**（rule #6 同源）：SVG 用
   `currentColor`，须设在元素 `color` 属性上（设 `fill` 属性无效，2026-11-08 实证渲染成白）。

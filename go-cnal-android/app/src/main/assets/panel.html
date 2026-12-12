@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>校园网守护</title>
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='12' fill='%234f9d63'/%3E%3C/svg%3E">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath d='M16,2L28,6L28,18L22,29L16,30L10,29L2,18L2,6Z' fill='%234f9d63'/%3E%3C/svg%3E">
 <style>
   /* 取值唯一出处：项目根 DESIGN.md（改那里，别改这里） */
   :root {
@@ -36,6 +36,11 @@
   @media (prefers-reduced-motion: reduce) {
     .flux-bar { transition: none; }
   }
+  /* 品牌位：盾牌符号 + 产品名，与 exe/托盘图标同源；符号取 accent，
+     文字用正文色——chrome 保持安静，辨识度由盾牌承担。 */
+  .brand { display: flex; align-items: center; gap: 8px; margin-bottom: 16px; }
+  .brand-icon { width: 20px; height: 20px; flex: none; }
+  .brand span { font-size: 14px; font-weight: 600; }
   /* 视图切换：文字 tab + 2px 下划线（DESIGN.md；不做药丸、不引入新色）。 */
   .tabs { display: flex; gap: 20px; margin-bottom: 16px; border-bottom: 1px solid var(--border); }
   .tabs button {
@@ -54,7 +59,7 @@
   button {
     font: inherit; color: var(--text); background: var(--raised);
     border: 1px solid var(--border); border-radius: 8px;
-    padding: 10px 16px; min-height: 32px; cursor: pointer;
+    padding: 12px 16px; min-height: 32px; cursor: pointer;
   }
   button:hover:not(:disabled) { border-color: var(--text-2); }
   button:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
@@ -70,7 +75,7 @@
   .settings input {
     display: block; width: 100%; margin-top: 2px;
     font: inherit; color: var(--text); background: var(--surface);
-    border: 1px solid var(--border); border-radius: 8px; padding: 6px 10px;
+    border: 1px solid var(--border); border-radius: 8px; padding: 8px 12px;
   }
   .settings input:focus-visible { outline: 2px solid var(--text); outline-offset: 1px; }
   /* 表单控件强调色统一取 accent（浏览器默认蓝不在 DESIGN.md 调色板内）。 */
@@ -78,7 +83,7 @@
   .settings select {
     display: block; width: 100%; margin-top: 2px;
     font: inherit; color: var(--text); background: var(--surface);
-    border: 1px solid var(--border); border-radius: 8px; padding: 6px 10px;
+    border: 1px solid var(--border); border-radius: 8px; padding: 8px 12px;
   }
   .settings select:disabled { opacity: .5; }
   .settings .check { display: flex; align-items: center; gap: 8px; color: var(--text); }
@@ -90,7 +95,7 @@
   /* 窄屏（375px）下两个固定 108px 输入会把「删除」压到 ~45px、标签竖排；
      time 输入可伸缩、按钮不收缩且文字不换行，触控面仍 ≥44px。 */
   .free-row input[type="time"] { width: 108px; min-width: 0; flex: 1 1 108px; margin-top: 0; }
-  .free-row .free-del, #free-add { padding: 4px 10px; min-height: 28px; font-size: 12px; }
+  .free-row .free-del, #free-add { padding: 4px 12px; min-height: 28px; font-size: 12px; }
   .free-row .free-del { flex: none; white-space: nowrap; }
   #cfg-msg:empty { display: none; }
   /* 高级设置：原生 details 折叠，沿用 .settings 的输入与 accent，不建第二套组件。 */
@@ -103,7 +108,7 @@
   .adv-note { color: var(--text-2); font-size: 12px; margin-top: 12px; }
   /* 日志视图（DESIGN.md：12px meta、等宽、静灰；无装饰）。 */
   .log-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; color: var(--text-2); font-size: 12px; }
-  .log-head button { padding: 4px 10px; min-height: 24px; font-size: 12px; }
+  .log-head button { padding: 4px 12px; min-height: 24px; font-size: 12px; }
   .log-view { font: 12px/1.6 Consolas, "Cascadia Mono", monospace; color: var(--text-2); white-space: pre-wrap; word-break: break-all; max-height: 240px; overflow-y: auto; margin: 0; }
   /* 触屏可点面 ≥44px（Android M1 门槛）；桌面鼠标不受影响。
      summary 是 details 的折叠开关——原生可点但默认没有高度，漏掉它等于
@@ -116,6 +121,11 @@
 </style>
 </head>
 <body>
+  <header class="brand">
+    <svg class="brand-icon" viewBox="0 0 32 32" aria-hidden="true"><path d="M16,2L28,6L28,18L22,29L16,30L10,29L2,18L2,6Z" fill="var(--accent)"/></svg>
+    <span>校园网守护</span>
+  </header>
+
   <nav class="tabs" id="tabs" role="tablist" aria-label="面板视图">
     <button id="tab-status" role="tab" aria-selected="true" aria-controls="view-status">状态</button>
     <button id="tab-settings" role="tab" aria-selected="false" aria-controls="view-settings">设置</button>
@@ -268,16 +278,19 @@ function setGlyph(color, state) {
   const g = document.getElementById("glyph");
   g.replaceChildren();
   const shape = SHAPES[state] || "lamp";
+  // 盾牌路径（与托盘图标/internal/icondraw 同顶点，逗号分隔坐标）：
+  // 外轮廓 + 内轮廓（环带，相似缩放 0.67，与 icondraw.ringScale 同值）。
+  const OUTER = "M16,2L28,6L28,18L22,29L16,30L10,29L2,18L2,6Z";
+  const INNER = "M16,6.62L24.04,9.3L24.04,17.34L20.02,24.71L16,25.38L13.32,24.71L6.62,17.34L6.62,9.3Z";
   if (shape === "solid") {
-    g.appendChild(svgEl("circle", { cx: 16, cy: 16, r: 12, fill: "currentColor" }));
+    g.appendChild(svgEl("path", { d: OUTER, fill: "currentColor" }));
     return;
   }
-  g.appendChild(svgEl("circle", {
-    cx: 16, cy: 16, r: 10, fill: "none", stroke: "currentColor", "stroke-width": 4,
-  }));
+  // 环带：外轮廓+内轮廓 evenodd 填充（与 icondraw 双距离场乘积等价）。
+  g.appendChild(svgEl("path", { d: OUTER + " " + INNER, "fill-rule": "evenodd", fill: "currentColor" }));
   if (shape === "ring_slash") {
     g.appendChild(svgEl("line", {
-      x1: 8, y1: 24, x2: 24, y2: 8, stroke: "currentColor", "stroke-width": 4,
+      x1: 8, y1: 24, x2: 24, y2: 8, stroke: "currentColor", "stroke-width": 2.4,
     }));
   } else if (shape === "lamp") {
     g.appendChild(svgEl("circle", { cx: 16, cy: 16, r: 5, fill: "currentColor" }));

@@ -5,19 +5,20 @@ package main
 //	go run ./cmd/cnalw/genicon     # 产出 cmd/cnalw/app.ico
 //	rsrc -ico cmd/cnalw/app.ico -arch amd64 -o cmd/cnalw/rsrc_windows_amd64.syso
 //
-// 图标与托盘状态图标同一绘制法（实心圆点 accent 绿），ICO 里放 16/32/48/256
-// 四档。syso 随构建自动链接进 exe（资源管理器/任务栏/开始菜单显示）。
+// 图标与托盘状态图标同一绘制法（盾牌品牌符号，内部/icondraw 同源）：
+// ICO 里放 16/32/48/256 四档。syso 随构建自动链接进 exe（资源管理器/
+// 任务栏/开始菜单显示）。
 // 版本信息（FileDescription 等）由 rsrc -manifest 或 -version 单独补——
 // 当前只有图标，资源管理器列表里显示文件名即可（de-slop：不造无关元数据）。
 
 import (
 	"bytes"
 	"encoding/binary"
-	"image"
 	"image/color"
 	"image/png"
-	"math"
 	"os"
+
+	"cnal/internal/icondraw"
 )
 
 func main() {
@@ -53,21 +54,12 @@ func writeLE(buf *bytes.Buffer, fields ...any) {
 }
 
 func icoPng(size int) []byte {
-	img := image.NewRGBA(image.Rect(0, 0, size, size))
-	cx := float64(size) / 2
-	r := cx * 0.75
+	img := icondraw.Draw(size, icondraw.ShapeSolid)
+	// 掩码着色：品牌色 accent 绿 #4f9d63，A 通道保留几何覆盖率。
 	for y := 0; y < size; y++ {
 		for x := 0; x < size; x++ {
-			dx, dy := float64(x)+0.5-cx, float64(y)+0.5-cx
-			d := math.Sqrt(dx*dx+dy*dy) - r
-			a := uint8(0)
-			if d <= -1 {
-				a = 255
-			} else if d < 0 {
-				a = uint8(255 * -d)
-			}
-			if a > 0 {
-				img.SetRGBA(x, y, color.RGBA{R: 79, G: 157, B: 99, A: a}) // #4f9d63
+			if a := img.RGBAAt(x, y).A; a > 0 {
+				img.SetRGBA(x, y, color.RGBA{R: 79, G: 157, B: 99, A: a})
 			}
 		}
 	}
