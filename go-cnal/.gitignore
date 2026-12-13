@@ -17,6 +17,15 @@ cnalw.exe
 docs/screenshots/panel-a11y.html
 # 真机面板截图含校内真实地址（与 cnal.ini 同规矩），绝不入库
 docs/screenshots/panel-live.png
+# 排查/复盘文档含校内地址与真实账号细节（开源纪律 2026-12-14）：
+# 留本机参考，不进 git。设计/调研类（可公开）仍正常提交。
+docs/2026-*复盘*.md
+docs/2026-*诊断*.md
+docs/2026-*排查*.md
+docs/a*-probe-*.log
+docs/a*-result-*.md
+docs/android-a1-a5-result-*.md
+docs/android-a1-a5-testplan.md
 scripts/__pycache__/
 # 本机插件的工作目录标记（video-agent-kit 落点），不是项目内容
 .video_agent/
