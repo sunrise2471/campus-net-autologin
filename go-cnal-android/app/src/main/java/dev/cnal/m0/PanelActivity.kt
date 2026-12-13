@@ -6,6 +6,7 @@ import android.os.Bundle
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.widget.FrameLayout
+import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 
@@ -28,18 +29,24 @@ class PanelActivity : Activity() {
             finish()
             return
         }
+        val surface = ContextCompat.getColor(this, R.color.surface)
         web = WebView(this).apply {
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
             settings.allowFileAccess = false
             settings.allowContentAccess = false
             settings.cacheMode = WebSettings.LOAD_NO_CACHE
+            // 深色单主题：WebView 默认白底会在页面加载前闪一下（与面板同色）。
+            setBackgroundColor(surface)
             // 只伺服本机回路：外部页面/重定向一律拦掉（WebView 不是浏览器）。
             webViewClient = LoopbackOnlyClient()
         }
-        val root = FrameLayout(this).apply { addView(web) }
+        val root = FrameLayout(this).apply {
+            setBackgroundColor(surface)
+            addView(web)
+        }
         setContentView(root)
-        // Android 15 edge-to-edge：面板自己有 24px padding，这里再补系统栏，
+        // Android 15 edge-to-edge：面板自己有 16/20px padding，这里再补系统栏，
         // 否则状态栏/导航栏会压住内容（android-plan §4.4）。
         ViewCompat.setOnApplyWindowInsetsListener(root) { v, insets ->
             val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())

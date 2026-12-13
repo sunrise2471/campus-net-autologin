@@ -1,40 +1,36 @@
   /* 取值唯一出处：项目根 DESIGN.md（改那里，别改这里） */
   :root {
-    --surface: #1d2026; --raised: #262a31; --border: #3a3f47;
+    color-scheme: dark;
+    --surface: #1d2026; --raised: #262a31; --raised-2: #2d323a;
+    --border: #3a3f47; --hairline: rgba(230, 232, 234, .06);
     --text: #e6e8ea; --text-2: #9aa1ab;
     --accent: #4f9d63; --warn: #d1913f; --danger: #e0705f; --idle: #8b919b;
   }
   * { box-sizing: border-box; margin: 0; }
-  /* 取值唯一出处 DESIGN.md：面板边距 24，状态卡内边距 16，分组间 20，组内 12。 */
+  /* hidden 必须压过组件 display：.tabs/.actions/.settings label 都自带 display，
+     否则 setup 模式藏卡片、藏历史账号会全部失效（2026-12-13 审查实证）。 */
+  [hidden] { display: none !important; }
+  /* 桌面弹窗 420×760：状态页单屏，设置页可滚动。 */
   body {
     background: var(--surface); color: var(--text);
-    font: 14px/1.5 "Segoe UI", system-ui, sans-serif;
-    padding: 24px; max-width: 480px; margin: 0 auto;
+    font: 14px/1.5 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+    padding: 16px 20px; max-width: 480px; margin: 0 auto;
   }
-  .card { background: var(--raised); border-radius: 12px; padding: 16px; margin-bottom: 20px; }
+  .card {
+    background: var(--raised); border: 1px solid var(--hairline);
+    border-radius: 12px; padding: 16px; margin-bottom: 12px;
+  }
   .card:last-child { margin-bottom: 0; }
-  /* 今日流量：安静的一行读数 + 一条进度条。进度条是全页唯一的亮点，
-     只在这里用 accent；越阈才转 warn/danger，其余 chrome 一律中性。 */
-  .flux-head { display: flex; justify-content: space-between; align-items: baseline; color: var(--text-2); font-size: 12px; }
-  .flux-percent { color: var(--text); font-variant-numeric: tabular-nums; font-size: 14px; }
-  .flux-figures { display: flex; align-items: baseline; gap: 8px; margin-top: 4px; margin-bottom: 12px; }
-  .flux-figures #flux-used { font-size: 20px; font-variant-numeric: tabular-nums; }
-  .flux-quota { color: var(--text-2); font-variant-numeric: tabular-nums; }
-  .flux-track { height: 4px; background: var(--surface); border-radius: 2px; overflow: hidden; }
-  .flux-bar { height: 100%; width: 0; background: var(--accent); border-radius: 2px; transition: width .3s ease, background-color .3s ease; }
-  .flux-bar[data-level="warn"] { background: var(--warn); }
-  .flux-bar[data-level="critical"] { background: var(--danger); }
-  /* 尊重系统「减少动态效果」：进度条不做宽度/颜色过渡。 */
-  @media (prefers-reduced-motion: reduce) {
-    .flux-bar { transition: none; }
-  }
+  .card-title { font-size: 12px; font-weight: 600; color: var(--text-2); margin-bottom: 8px; }
+  .card-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+  .card-head .card-title { margin-bottom: 0; }
   /* 品牌位：盾牌符号 + 产品名，与 exe/托盘图标同源；符号取 accent，
      文字用正文色——chrome 保持安静，辨识度由盾牌承担。 */
-  .brand { display: flex; align-items: center; gap: 8px; margin-bottom: 16px; }
-  .brand-icon { width: 20px; height: 20px; flex: none; }
-  .brand span { font-size: 14px; font-weight: 600; }
+  .brand { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; }
+  .brand-icon { width: 24px; height: 24px; flex: none; }
+  .brand h1 { font-size: 15px; font-weight: 600; }
   /* 视图切换：文字 tab + 2px 下划线（DESIGN.md；不做药丸、不引入新色）。 */
-  .tabs { display: flex; gap: 20px; margin-bottom: 16px; border-bottom: 1px solid var(--border); }
+  .tabs { display: flex; gap: 24px; margin-bottom: 12px; border-bottom: 1px solid var(--border); }
   .tabs button {
     background: none; border: 0; border-bottom: 2px solid transparent;
     border-radius: 0; padding: 6px 2px; min-height: 36px; color: var(--text-2);
@@ -43,47 +39,96 @@
   .tabs button:hover { color: var(--text); border-bottom-color: var(--text-2); }
   .tabs button[aria-selected="true"] { color: var(--text); border-bottom-color: var(--text); }
   .tabs button:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
-  .state-row { display: flex; align-items: center; gap: 12px; }
-  .state-icon { width: 22px; height: 22px; flex: none; }
-  .state-label { font-size: 22px; font-weight: 600; }
-  .state-detail { color: var(--text-2); margin-top: 4px; font-size: 14px; }
-  .meta { color: var(--text-2); font-size: 12px; margin-top: 8px; font-variant-numeric: tabular-nums; }
+  /* 状态卡：整页唯一的"亮点"。大盾牌 + 状态词，下面接更新时间和主操作。 */
+  .hero { padding: 16px; }
+  .state-row { display: flex; align-items: flex-start; gap: 16px; }
+  .state-badge {
+    width: 52px; height: 52px; flex: none; border-radius: 14px;
+    background: var(--raised-2); display: flex; align-items: center; justify-content: center;
+  }
+  .state-icon { width: 34px; height: 34px; display: block; }
+  .state-copy { min-width: 0; padding-top: 1px; }
+  .state-label { font-size: 24px; line-height: 1.2; font-weight: 600; letter-spacing: -.01em; }
+  .state-detail { color: var(--text-2); margin-top: 4px; font-size: 13px; line-height: 1.45; }
+  .hero-foot {
+    display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap;
+    gap: 12px; margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--hairline);
+  }
+  .meta { color: var(--text-2); font-size: 12px; font-variant-numeric: tabular-nums; }
+  .actions { display: flex; gap: 8px; flex-wrap: wrap; margin-left: auto; }
   button {
     font: inherit; color: var(--text); background: var(--raised);
     border: 1px solid var(--border); border-radius: 8px;
-    padding: 12px 16px; min-height: 32px; cursor: pointer;
+    padding: 8px 16px; min-height: 36px; cursor: pointer;
   }
   button:hover:not(:disabled) { border-color: var(--text-2); }
   button:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
   /* 禁用态：hover 不得把边框点亮成可点暗示；cursor 明确 not-allowed。 */
   button:disabled { opacity: .5; cursor: not-allowed; }
   button.primary { background: var(--accent); border-color: var(--accent); color: #10241a; font-weight: 600; }
-  .actions { display: flex; gap: 12px; flex-wrap: wrap; }
-  .kv { display: flex; justify-content: space-between; gap: 12px; padding: 4px 0; border-top: 1px solid var(--border); }
-  .kv:first-of-type { border-top: 0; }
-  .kv dt { color: var(--text-2); flex: 0 0 auto; }
-  .kv dd { font-variant-numeric: tabular-nums; text-align: right; min-width: 0; overflow-wrap: anywhere; }
-  .settings label { display: block; margin-bottom: 6px; color: var(--text-2); }
+  button.primary:hover:not(:disabled) { border-color: var(--text); }
+  /* 今日流量：全页唯一的数据图形。轨道 + 80% 阈值刻度，读数用等宽数字。 */
+  .flux-percent { color: var(--text); font-size: 15px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .flux-figures { display: flex; align-items: baseline; gap: 8px; margin-top: 8px; margin-bottom: 8px; }
+  .flux-figures #flux-used { font-size: 24px; font-weight: 600; line-height: 1.2; font-variant-numeric: tabular-nums; }
+  .flux-quota { color: var(--text-2); font-size: 13px; font-variant-numeric: tabular-nums; }
+  .flux-track {
+    position: relative; height: 8px; background: var(--surface);
+    border: 1px solid var(--hairline); border-radius: 4px; overflow: hidden;
+  }
+  .flux-bar { height: 100%; width: 0; background: var(--accent); border-radius: 3px; transition: width .25s ease, background-color .2s ease; }
+  .flux-bar[data-level="warn"] { background: var(--warn); }
+  .flux-bar[data-level="critical"] { background: var(--danger); }
+  .flux-foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 12px; }
+  .flux-note { color: var(--text-2); font-size: 12px; min-width: 0; overflow-wrap: anywhere; }
+  .flux-note #flux { color: var(--text); }
+  .flux-foot button { padding: 4px 12px; min-height: 28px; font-size: 12px; flex: none; white-space: nowrap; }
+  /* 尊重系统「减少动态效果」：进度条不做宽度/颜色过渡。 */
+  @media (prefers-reduced-motion: reduce) {
+    .flux-bar { transition: none; }
+  }
+  /* 诊断读数：标签/值一列对齐；长文本（通道、门户路径）独占整行左对齐。 */
+  .kv { display: flex; justify-content: space-between; gap: 16px; padding: 8px 0; border-top: 1px solid var(--hairline); }
+  .kv:first-child { border-top: 0; padding-top: 0; }
+  .kv dt { color: var(--text-2); flex: 0 0 auto; font-size: 13px; }
+  .kv dd { font-size: 13px; text-align: right; min-width: 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+  .kv-wide { display: block; }
+  .kv-wide dt { margin-bottom: 2px; }
+  .kv-wide dd { text-align: left; color: var(--text-2); font-size: 12px; line-height: 1.5; }
+  /* 详细诊断折叠：单屏优先，路径/探针等排障信息按需展开。 */
+  .diag-more { margin-top: 8px; }
+  .diag-more summary { color: var(--text-2); font-size: 12px; }
+  .diag-more .kv-list { margin-top: 4px; }
+  .text-btn { background: none; border: 0; padding: 2px 0; min-height: 24px; color: var(--text-2); font-size: 12px; }
+  .text-btn:hover:not(:disabled) { color: var(--text); border: 0; }
+  .kv dd .text-btn { margin-left: 8px; }
+  /* 设置页：按「账号 / 网络 / 免认证 / 高级」分组；组间 hairline，不再一列到底。 */
+  .settings { display: flex; flex-direction: column; }
+  .group { display: flex; flex-direction: column; gap: 12px; padding: 16px 0; }
+  .group:first-child { padding-top: 0; }
+  .group + .group { border-top: 1px solid var(--hairline); }
+  .group-title { font-size: 12px; font-weight: 600; color: var(--text-2); }
+  .group-note { font-size: 12px; color: var(--text-2); }
+  .settings label { display: block; color: var(--text-2); font-size: 13px; }
   .settings input {
-    display: block; width: 100%; margin-top: 2px;
+    display: block; width: 100%; margin-top: 4px;
     font: inherit; color: var(--text); background: var(--surface);
-    border: 1px solid var(--border); border-radius: 8px; padding: 8px 12px;
+    border: 1px solid var(--border); border-radius: 8px; padding: 8px 12px; font-size: 14px;
   }
   .settings input:focus-visible { outline: 2px solid var(--text); outline-offset: 1px; }
   /* 表单控件强调色统一取 accent（浏览器默认蓝不在 DESIGN.md 调色板内）。 */
   .settings input[type="checkbox"], .settings select { accent-color: var(--accent); }
   .settings select {
-    display: block; width: 100%; margin-top: 2px;
+    display: block; width: 100%; margin-top: 4px;
     font: inherit; color: var(--text); background: var(--surface);
-    border: 1px solid var(--border); border-radius: 8px; padding: 8px 12px;
+    border: 1px solid var(--border); border-radius: 8px; padding: 8px 12px; font-size: 14px;
   }
   .settings select:disabled { opacity: .5; }
   .settings .check { display: flex; align-items: center; gap: 8px; color: var(--text); }
-  .settings .check input { width: auto; margin: 0; }
+  .settings .check input { width: auto; margin: 0; flex: none; }
+  .settings .actions { margin-left: 0; }
   /* 免认证时段：结构化时间编辑器（不用裸文本，非法值保存前就拦）。 */
-  .settings fieldset { border: 0; padding: 0; margin: 0 0 6px; }
-  .settings legend { color: var(--text-2); padding: 0; margin-bottom: 6px; }
-  .free-row { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
+  .free-row { display: flex; align-items: center; gap: 8px; }
   /* 窄屏（375px）下两个固定 108px 输入会把「删除」压到 ~45px、标签竖排；
      time 输入可伸缩、按钮不收缩且文字不换行，触控面仍 ≥44px。 */
   .free-row input[type="time"] { width: 108px; min-width: 0; flex: 1 1 108px; margin-top: 0; }
@@ -91,13 +136,12 @@
   .free-row .free-del { flex: none; white-space: nowrap; }
   #cfg-msg:empty { display: none; }
   /* 高级设置：原生 details 折叠，沿用 .settings 的输入与 accent，不建第二套组件。 */
-  details { margin: 12px 0; }
-  details details { margin: 12px 0 0; }
-  details summary { color: var(--text-2); cursor: pointer; padding: 4px 0; }
+  details summary { color: var(--text); cursor: pointer; padding: 4px 0; font-size: 13px; }
   details summary:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
-  .adv-grid { display: grid; grid-template-columns: 1fr; gap: 8px; margin-top: 12px; }
+  .adv-grid { display: grid; grid-template-columns: 1fr; gap: 12px; margin-top: 12px; }
   .adv-grid label { margin-bottom: 0; }
   .adv-note { color: var(--text-2); font-size: 12px; margin-top: 12px; }
+  .save-row { padding-top: 16px; border-top: 1px solid var(--hairline); }
   /* 日志视图（DESIGN.md：12px meta、等宽、静灰；无装饰）。 */
   .log-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; color: var(--text-2); font-size: 12px; }
   .log-head button { padding: 4px 12px; min-height: 24px; font-size: 12px; }
@@ -106,6 +150,6 @@
      summary 是 details 的折叠开关——原生可点但默认没有高度，漏掉它等于
      高级设置/登录表单在手机上点不开（真浏览器实测 min-height: 0px）。 */
   @media (pointer: coarse) {
-    button, .free-row .free-del, #free-add, .log-head button, .tabs button { min-height: 44px; }
+    button, .free-row .free-del, #free-add, #flux-btn, .text-btn, .log-head button, .tabs button { min-height: 44px; }
     .settings input, .settings select, details summary { min-height: 44px; }
   }

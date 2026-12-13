@@ -6,48 +6,48 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"cnal/internal/icondraw"
 )
 
-// S2 托盘图标：状态色圆点，PNG-in-ICO（Vista+ 支持），纯 stdlib 生成——
-// 托盘不引图像库。测试守契约：合法 ICO 头 + 内嵌 PNG 解码回状态色。
+// 托盘图标：状态色盾牌，PNG-in-ICO（Vista+ 支持），纯 stdlib 生成——
+// 托盘不引图像库。测试守契约：合法 ICO 头 + 多尺寸帧 + 内嵌 PNG 解码回状态色。
 
-// 行为：stateIcon 产出合法 ICO（头 6B + 目录 16B + PNG），中心像素=状态色。
-func TestStateIconIsPngInIco(t *testing.T) {
+// 行为：stateIcon 产出合法多帧 ICO（覆盖托盘各 DPI），每帧 PNG 可解码、中心不透明。
+func TestStateIconIsMultiFramePngInIco(t *testing.T) {
 	ico, err := stateIcon("#4f9d63")
 	if err != nil {
 		t.Fatalf("生成失败: %v", err)
 	}
-	if len(ico) < 22+8 {
-		t.Fatalf("ICO 至少 22+8 字节，实际 %d", len(ico))
-	}
-	// ICONDIR: reserved=0, type=1(icon), count=1
-	if ico[0] != 0 || ico[1] != 0 || ico[2] != 1 || ico[3] != 0 || ico[4] != 1 || ico[5] != 0 {
+	if len(ico) < 6 || ico[2] != 1 || ico[3] != 0 {
 		t.Fatalf("ICO 头非法: % x", ico[:6])
 	}
-	// ICONDIRENTRY（文件偏移 6-21）: 32x32, planes=1, bpp=32
-	if ico[6] != 32 || ico[7] != 32 || ico[10] != 1 || ico[12] != 32 {
-		t.Errorf("目录项应为 32x32/1/32，实际 % x", ico[6:14])
+	count := int(ico[4]) | int(ico[5])<<8
+	if count != len(trayIconSizes) {
+		t.Fatalf("帧数=%d，期望 %d（多尺寸托盘图标）", count, len(trayIconSizes))
 	}
-	// bytesInRes（偏移 14-17，小端）+ PNG 魔数在偏移 22
-	resLen := uint32(ico[14]) | uint32(ico[15])<<8 | uint32(ico[16])<<16 | uint32(ico[17])<<24
-	pngPart := ico[22:]
-	if resLen != uint32(len(pngPart)) {
-		t.Errorf("bytesInRes=%d 应等于 PNG 段长 %d", resLen, len(pngPart))
-	}
-	if !bytes.HasPrefix(pngPart, []byte{0x89, 'P', 'N', 'G'}) {
-		t.Fatalf("偏移 22 处必须是 PNG 魔数，实际 % x", pngPart[:4])
-	}
-	img, err := png.Decode(bytes.NewReader(pngPart))
-	if err != nil {
-		t.Fatalf("内嵌 PNG 必须可解码: %v", err)
-	}
-	// 中心像素 = 状态色（圆心，不透明）；角落 = 透明。
-	// 注意：PNG 带 alpha 解码回 NRGBA，接口相等比较跨类型恒假，用分量断言。
-	if _, _, _, a := img.At(16, 16).RGBA(); a>>8 != 255 {
-		t.Errorf("中心像素应为不透明，实际 alpha=%d", a>>8)
-	}
-	if _, _, _, a := img.At(0, 0).RGBA(); a != 0 {
-		t.Error("角落像素应透明")
+	for _, size := range trayIconSizes {
+		pngPart, err := icondraw.DecodeICOFrame(ico, size)
+		if err != nil {
+			t.Fatalf("%dpx 帧缺失: %v", size, err)
+		}
+		if !bytes.HasPrefix(pngPart, []byte{0x89, 'P', 'N', 'G'}) {
+			t.Fatalf("%dpx 帧不是 PNG", size)
+		}
+		img, err := png.Decode(bytes.NewReader(pngPart))
+		if err != nil {
+			t.Fatalf("%dpx 帧解码失败: %v", size, err)
+		}
+		if b := img.Bounds(); b.Dx() != size || b.Dy() != size {
+			t.Errorf("%dpx 帧实际 %dx%d", size, b.Dx(), b.Dy())
+		}
+		center := size / 2
+		if _, _, _, a := img.At(center, center).RGBA(); a>>8 != 255 {
+			t.Errorf("%dpx 中心像素应为不透明，实际 alpha=%d", size, a>>8)
+		}
+		if _, _, _, a := img.At(0, 0).RGBA(); a != 0 {
+			t.Errorf("%dpx 角落像素应透明", size)
+		}
 	}
 }
 
@@ -78,8 +78,12 @@ func TestDumpStateIconsForReview(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s 生成失败: %v", name, err)
 		}
+		pngPart, err := icondraw.DecodeICOFrame(ico, 32)
+		if err != nil {
+			t.Fatalf("%s 取 32px 帧失败: %v", name, err)
+		}
 		p := filepath.Join(dir, "tray-icon-"+name+".png")
-		if err := os.WriteFile(p, ico[22:], 0o644); err != nil {
+		if err := os.WriteFile(p, pngPart, 0o644); err != nil {
 			t.Fatalf("%s 落盘失败: %v", name, err)
 		}
 		t.Logf("导出: %s", p)

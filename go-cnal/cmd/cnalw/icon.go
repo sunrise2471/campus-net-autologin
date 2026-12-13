@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"encoding/binary"
 	"fmt"
 	"image/color"
 	"image/png"
@@ -15,9 +14,14 @@ import (
 // 托盘不引图像库。色值来自 internal/api 词表（与 Python 守护同源）。
 // 盾牌为品牌符号：几何绘制在 internal/icondraw（与 exe 品牌图标同源），
 // 此处只负责着色（状态色）与封装。内部状态编码见 icondraw.Shape。
+//
+// 多尺寸（2026-12-13）：systray 用 LoadImage(LR_DEFAULTSIZE) 按 SM_CXICON
+// 选帧（100% DPI=32、125%=40、150%=48、200%=64、300%=96），再交给 shell
+// 缩到托盘小图标。100% 下仍是 32→16 的系统缩放（库的限制，无法在 ICO 层
+// 绕开），125%+ 才用原生帧；每档单独渲染避免旧的单帧硬缩。
 
-// iconSize 图标边长（像素）。
-const iconSize = 32
+// trayIconSizes 托盘 ICO 帧（systray 实际会选的 SM_CXICON 尺寸）。
+var trayIconSizes = []int{32, 40, 48, 64, 96}
 
 // stateIcon 生成状态色实心盾牌 ICO（旧签名，等价 solid 形状）。
 func stateIcon(colorHex string) ([]byte, error) {
@@ -37,46 +41,27 @@ func stateIconShape(colorHex, shape string) ([]byte, error) {
 	default:
 		return nil, errUnknownShape
 	}
-	img := icondraw.Draw(iconSize, icondraw.Shape(shape))
-	// 掩码着色：A 通道保留几何覆盖率，RGB 换状态色。
-	for y := 0; y < iconSize; y++ {
-		for x := 0; x < iconSize; x++ {
-			if a := img.RGBAAt(x, y).A; a > 0 {
-				img.SetRGBA(x, y, color.RGBA{R: c.R, G: c.G, B: c.B, A: a})
+	frames := make([]icondraw.Frame, 0, len(trayIconSizes))
+	for _, size := range trayIconSizes {
+		img := icondraw.Draw(size, icondraw.Shape(shape))
+		for y := 0; y < size; y++ {
+			for x := 0; x < size; x++ {
+				if a := img.NRGBAAt(x, y).A; a > 0 {
+					img.SetNRGBA(x, y, color.NRGBA{R: c.R, G: c.G, B: c.B, A: a})
+				}
 			}
 		}
+		var pngBuf bytes.Buffer
+		if err := png.Encode(&pngBuf, img); err != nil {
+			return nil, err
+		}
+		frames = append(frames, icondraw.Frame{Size: size, PNG: pngBuf.Bytes()})
 	}
-	var pngBuf bytes.Buffer
-	if err := png.Encode(&pngBuf, img); err != nil {
-		return nil, err
-	}
-	return wrapIco(pngBuf.Bytes(), iconSize)
+	return icondraw.EncodeICO(frames)
 }
 
 // errUnknownShape 未知形状（调用方决定是否致命）。
 var errUnknownShape = fmt.Errorf("未知图标形状")
-
-// wrapIco 把单帧 PNG 封进 ICO 容器（ICONDIR + ICONDIRENTRY + PNG）。
-func wrapIco(pngData []byte, size int) ([]byte, error) {
-	if size <= 0 || size > 255 {
-		return nil, fmt.Errorf("图标尺寸必须 1-255: %d", size)
-	}
-	var buf bytes.Buffer
-	hdr := make([]byte, 6)
-	binary.LittleEndian.PutUint16(hdr[2:], 1) // type=icon
-	binary.LittleEndian.PutUint16(hdr[4:], 1) // count=1
-	buf.Write(hdr)
-	entry := make([]byte, 16)
-	entry[0] = byte(size)
-	entry[1] = byte(size)
-	binary.LittleEndian.PutUint16(entry[4:], 1)  // planes
-	binary.LittleEndian.PutUint16(entry[6:], 32) // bpp
-	binary.LittleEndian.PutUint32(entry[8:], uint32(len(pngData)))
-	binary.LittleEndian.PutUint32(entry[12:], 22) // offset
-	buf.Write(entry)
-	buf.Write(pngData)
-	return buf.Bytes(), nil
-}
 
 // parseHexColor 解析 #rrggbb。
 func parseHexColor(s string) (color.RGBA, error) {

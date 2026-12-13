@@ -42,6 +42,16 @@ type DetectOptions struct {
 // 异校用 ini 的 login_page_marks 覆盖）。
 func defaultLoginPageMarks() []string { return []string{"ac_portal", "pwdLogin"} }
 
+// DetectResult 探测成功的原始观测（--fingerprint 用）。除 Base 外均为未脱敏
+// 原文——是否外发由调用方决定（CLI 打印前过 RedactFingerprint）。
+type DetectResult struct {
+	Base         string // 门户基址 scheme://host[:port]
+	ServerHeader string // 命中锚点的响应头 Server（厂商线索）
+	LoginTitle   string // 门户登录页 <title> 文本
+	LocationRaw  string // 302 Location 原文（含 query；200 型劫持页为空）
+	ProbeLabel   string // 命中的探测锚点标签（IP 或 IP + Host=…）
+}
+
 // DetectPortal 校园网免填探测（Python detect_portal 同语义）：未认证时公网
 // 请求被门户 302 劫持，Location 自报门户地址。两道防线后才返回：
 //  1. parsePortalLocation 拒绝非 http/https、环回、localhost、链路本地；
@@ -50,6 +60,17 @@ func defaultLoginPageMarks() []string { return []string{"ac_portal", "pwdLogin"}
 //
 // 全程无凭据 GET：探测链路绝不发送学号密码。
 func DetectPortal(opt DetectOptions) (string, error) {
+	r, err := DetectPortalDetailed(opt)
+	return r.Base, err
+}
+
+// DetectPortalDetailed 与 DetectPortal 同一条判定链，额外保留指纹观测
+// （Server 头、登录页 <title>、302 Location 原文）。DetectPortal 只是本函数
+// 的薄包装：默认行为、错误文本、探测顺序一律不变。
+//
+// 只在**已通过两道防线**的成功路径采集——未命中锚点的响应不产出指纹，
+// 避免把路由器/钓鱼页当成门户原料。
+func DetectPortalDetailed(opt DetectOptions) (DetectResult, error) {
 	if opt.Timeout <= 0 {
 		opt.Timeout = 4 * time.Second
 	}
@@ -68,7 +89,7 @@ func DetectPortal(opt DetectOptions) (string, error) {
 	}
 	src := detectionSource(opt)
 	if src == nil {
-		return "", errors.New("无可用物理 v4 源（TUN 占满？）——物理栈纪律下不触网")
+		return DetectResult{}, errors.New("无可用物理 v4 源（TUN 占满？）——物理栈纪律下不触网")
 	}
 	client := netstack.New(src, opt.Timeout)
 	loginPath := strings.Split(opt.LoginPage, "?")[0]
@@ -93,8 +114,14 @@ func DetectPortal(opt DetectOptions) (string, error) {
 					diag = append(diag, fmt.Sprintf("%s: %d 但 Location 不可用(%s)", label, st, loc))
 					continue
 				}
-				if verifyPortalLogin(base, loginPath, src, opt) {
-					return base, nil
+				if title, ok := verifyPortalLogin(base, loginPath, src, opt); ok {
+					return DetectResult{
+						Base:         base,
+						ServerHeader: hdr.Get("Server"),
+						LoginTitle:   title,
+						LocationRaw:  loc,
+						ProbeLabel:   label,
+					}, nil
 				}
 				diag = append(diag, fmt.Sprintf("%s: %d→门户 %s，但登录页指纹复核未过（比对指纹：%s）",
 					label, st, base, strings.Join(effectiveMarks(opt), "/")))
@@ -104,8 +131,15 @@ func DetectPortal(opt DetectOptions) (string, error) {
 				// 200 型劫持页（部分门户不 302，直接回登录页）：只从正文里含
 				// ac_portal 的绝对 URL 取门户基址——相对链接会落到锚点 IP 上，
 				// 不可信；取到后仍要指纹复核。204/404 = 已认证真实到达公网。
-				if base, ok := portalBaseFromBody(body); ok && verifyPortalLogin(base, loginPath, src, opt) {
-					return base, nil
+				if base, ok := portalBaseFromBody(body); ok {
+					if title, ok := verifyPortalLogin(base, loginPath, src, opt); ok {
+						return DetectResult{
+							Base:         base,
+							ServerHeader: hdr.Get("Server"),
+							LoginTitle:   title,
+							ProbeLabel:   label,
+						}, nil
+					}
 				}
 				diag = append(diag, fmt.Sprintf("%s: 200（未认证时也返回真页面，疑被放行）", label))
 				continue
@@ -113,7 +147,7 @@ func DetectPortal(opt DetectOptions) (string, error) {
 			diag = append(diag, fmt.Sprintf("%s: %d（已认证的正常应答）", label, st))
 		}
 	}
-	return "", fmt.Errorf("未探测到校园门户。逐锚点实测：%s", strings.Join(diag, "；"))
+	return DetectResult{}, fmt.Errorf("未探测到校园门户。逐锚点实测：%s", strings.Join(diag, "；"))
 }
 
 // probeHostVariants 一次探测要试的 Host 头取值：**先不带 Host**，再补配置的那个。
@@ -157,20 +191,21 @@ func detectionSource(opt DetectOptions) net.IP {
 }
 
 // verifyPortalLogin 拉取门户登录页做指纹验证（自签门户常见，无凭据 GET
-// 才允许跳过证书校验；返回 true 才认为探测成功）。
+// 才允许跳过证书校验；返回 true 才认为探测成功），成功时一并返回 <title>
+// 文本——指纹模式要展示的厂商线索，判定链本身不依赖它。
 //
 // 指纹取自 opt.LoginPageMarks，缺省 ac_portal/pwdLogin。**必须可配**：真机实测
 // 本校登录页正文不含这两串（表单由 JS 渲染），只有 <title>上网认证系统</title>
 // 与 password_name 稳定存在——硬编码的指纹在异校恒失败（2026-11-11）。
-func verifyPortalLogin(base, loginPath string, src net.IP, opt DetectOptions) bool {
+func verifyPortalLogin(base, loginPath string, src net.IP, opt DetectOptions) (string, bool) {
 	u, err := url.Parse(base)
 	if err != nil {
-		return false
+		return "", false
 	}
 	host := u.Hostname()
 	pip, err := portalIPFor(host, src, opt)
 	if err != nil {
-		return false
+		return "", false
 	}
 	port := u.Port()
 	if port == "" {
@@ -184,13 +219,28 @@ func verifyPortalLogin(base, loginPath string, src net.IP, opt DetectOptions) bo
 	st, body, err := client.GetStatusPinned(base+loginPath, nil,
 		net.JoinHostPort(pip.String(), port))
 	if err != nil || st == 0 {
-		return false
+		return "", false
 	}
 	marks := opt.LoginPageMarks
 	if len(marks) == 0 {
 		marks = defaultLoginPageMarks()
 	}
-	return portalBodyMatchesMarks(body, marks)
+	if !portalBodyMatchesMarks(body, marks) {
+		return "", false
+	}
+	return htmlTitle(body), true
+}
+
+// reHTMLTitle 登录页标题（大小写不敏感、可跨行）。只供指纹展示，不参与判定。
+var reHTMLTitle = regexp.MustCompile(`(?is)<title[^>]*>(.*?)</title>`)
+
+// htmlTitle 提取并压平 <title> 文本；无 title 或空标题返回空串。
+func htmlTitle(body string) string {
+	m := reHTMLTitle.FindStringSubmatch(body)
+	if len(m) < 2 {
+		return ""
+	}
+	return strings.Join(strings.Fields(m[1]), " ")
 }
 
 // portalBodyMatchesMarks 正文是否命中任一登录页指纹（大小写不敏感；空白项忽略）。

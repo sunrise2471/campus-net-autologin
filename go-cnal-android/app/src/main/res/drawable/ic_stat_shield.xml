@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 通知栏小图标：单色盾牌（系统按通知着色，只能有 alpha 轮廓）。
+     与主图标同形，24dp 画布内按 32→24 等比缩放。 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <group
+        android:scaleX="0.75"
+        android:scaleY="0.75"
+        android:translateY="-0.75">
+        <path
+            android:fillColor="#FFFFFFFF"
+            android:pathData="M6.5,4L25.5,4C27.2,4,28,4.8,28,6.5L28,14.5C28,21.2,23.8,26.4,16,30C8.2,26.4,4,21.2,4,14.5L4,6.5C4,4.8,4.8,4,6.5,4Z" />
+    </group>
+</vector>

@@ -43,7 +43,7 @@ func ParseFluxBytes(s string) (float64, bool) {
 type FluxUsageView struct {
 	Used       string            `json:"used,omitempty"`
 	Quota      string            `json:"quota,omitempty"`
-	Percent    float64           `json:"percent,omitempty"`
+	Percent    float64           `json:"percent"` // 0 也是有效值，不能 omitempty（面板会当未知）
 	HasPercent bool              `json:"has_percent"`
 	Level      string            `json:"level,omitempty"` // ok / warn / critical
 	Raw        map[string]string `json:"raw,omitempty"`

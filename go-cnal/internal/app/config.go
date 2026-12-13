@@ -16,14 +16,14 @@ import (
 // daemonConfig 守护配置面：读守护同款 ini（与 Python 守护 config.ini 同键名，
 // [keeper] 节）。凭据绝不进配置文件——keyring 直读是唯一路径（t41 系红线）。
 type daemonConfig struct {
-	Server         string // 门户基址（必填）
-	LoginPath      string // 登录端点路径（必填，校事实）
-	LoginPage      string // 门户可达性探测页
-	FluxPath       string // userflux 端点
-	ProbeIPs       []string
-	ProbePath      string
-	ProbeHost      string
-	HijackMarks    []string      // L1 探锚 200 型劫持页指纹
+	Server      string // 门户基址（必填）
+	LoginPath   string // 登录端点路径（必填，校事实）
+	LoginPage   string // 门户可达性探测页
+	FluxPath    string // userflux 端点
+	ProbeIPs    []string
+	ProbePath   string
+	ProbeHost   string
+	HijackMarks []string // L1 探锚 200 型劫持页指纹
 	// LoginPageMarks 门户登录页指纹（首跑探测 verifyPortalLogin 用）。空 = 默认
 	// ac_portal/pwdLogin。异校必须可配：真机实测本校登录页正文**不含**这两串
 	// （表单由 JS 渲染），默认指纹恒失败；本校稳定标记是 <title>上网认证系统</title>
@@ -59,7 +59,7 @@ type daemonConfig struct {
 	// （沿用 11-19「旁路只观察不登录」纪律）；开启后未认证的物理通道
 	// 各自登录，与主链路共用账号级预算（8 次/小时 + 30s 间隔）。
 	MultiChannel bool
-	BindIP        string // 物理源逃生口：手工指定 v4 源（空 = 自动发现）
+	BindIP       string // 物理源逃生口：手工指定 v4 源（空 = 自动发现）
 	// NetMode 门户选路模式（设计 §6）：auto=逐操作健康探测（绑源优先，绑源
 	// 解析失败转系统栈）；bound=只走物理栈钉 IP；system=只走系统栈（跟 TUN）。
 	NetMode      string
@@ -297,7 +297,7 @@ func loadDaemonConfig(path string) (daemonConfig, error) {
 		c.LoginPage = protocol.DefaultLoginPage
 	}
 	if c.FluxPath == "" {
-		c.FluxPath = "/ac_portal/userflux"
+		c.FluxPath = defaultFluxPath
 	}
 	if len(c.ProbeIPs) == 0 {
 		c.ProbeIPs = defaultProbeIPs()
@@ -317,7 +317,7 @@ func loadDaemonConfig(path string) (daemonConfig, error) {
 	// 缺省与下限合一（2026-11-13 登录风暴实证：interval=1 配 probe_timeout=1
 	// 是登录风暴脚枪——每秒一拍、单拍超时即判离线）：低于 3s 一律按 3s 跑。
 	// 钳制是运行时下限，ini 原值保留不改写。
-	if c.Interval < 3 * time.Second {
+	if c.Interval < 3*time.Second {
 		c.Interval = 3 * time.Second
 	}
 	if c.PortalDownWait <= 0 {

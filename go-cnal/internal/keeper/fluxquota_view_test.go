@@ -1,6 +1,10 @@
 package keeper
 
-import "testing"
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+)
 
 // 切片2：用量快照。字段名是校事实（当天流量/日流量额 vs 已用流量/剩余流量），
 // 按既有优先级取；能解析就给百分比，算不出就把原文照列、百分比留空。
@@ -56,6 +60,22 @@ func TestFluxUsageUnparseableKeepsRaw(t *testing.T) {
 		if len(v.Raw) == 0 && len(tc.data) > 0 {
 			t.Errorf("%s：原文应照列", tc.name)
 		}
+	}
+}
+
+// 行为：已用 0 也是有效百分比，JSON 不得因 omitempty 把它省掉
+// （面板会把缺字段当未知，NaN% 回归；2026-12-13 审查实证）。
+func TestFluxUsageZeroPercentIsKept(t *testing.T) {
+	v := FluxUsage(map[string]string{"当天流量": "0M", "日流量额": "4G"})
+	if !v.HasPercent || v.Percent != 0 {
+		t.Fatalf("0M/4G 应是 0%% 且 has_percent=true，实际 %.1f has=%v", v.Percent, v.HasPercent)
+	}
+	b, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), `"percent":0`) {
+		t.Errorf("0%% 不得被 omitempty 省略: %s", b)
 	}
 }
 

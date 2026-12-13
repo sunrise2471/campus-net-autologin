@@ -14,13 +14,18 @@
     <!-- WAKE_LOCK：屏灭后持 PARTIAL_WAKE_LOCK 让 tick 不被 Doze 冻住
          （A1 实证：进程/服务/线程都在，只是不执行）。只在认证进行中持。 -->
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- 开机自启：BOOT_COMPLETED 不在 Android 15 前台服务禁启名单（android-plan §4.1）。
+         接收器先查凭据健康度，没保存账号就静默跳过，不给新机用户弹通知。 -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 
     <application
         android:allowBackup="false"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher_round"
         android:label="@string/app_name"
         android:networkSecurityConfig="@xml/network_security_config"
         android:supportsRtl="true"
-        android:theme="@android:style/Theme.Material.Light.NoActionBar">
+        android:theme="@style/AppTheme">
         <activity
             android:name=".MainActivity"
             android:exported="true"
@@ -50,5 +55,16 @@
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="campus network session keeper (M0 measurement harness)" />
         </service>
+
+        <!-- 开机自启接收器（BootReceiver）：重启后无凭据静默跳过，有凭据才起
+             前台服务——重启后不再需要手动打开 app 才有守护。 -->
+        <receiver
+            android:name=".BootReceiver"
+            android:enabled="true"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+            </intent-filter>
+        </receiver>
     </application>
 </manifest>

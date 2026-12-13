@@ -15,6 +15,10 @@ import (
 // 单一出处纪律：数值范围与 Python _num 同款；词表落 [response] 段（Python
 // read_ini 的口径），绝不混进 [keeper] 段。
 
+// defaultFluxPath 流量端点缺省（Python DEFAULTS 同值）。loadDaemonConfig 与
+// 面板回落共用这一处，避免两处字面量各自漂移。
+const defaultFluxPath = "/ac_portal/userflux"
+
 // advancedKeeperKeys 数值/开关类键（写 [keeper] 段）及其合法范围（秒）。
 // boolean 键单独在 validate 里判。
 var advancedKeeperKeys = map[string]struct {
@@ -31,6 +35,11 @@ var advancedKeeperKeys = map[string]struct {
 var advancedTextKeys = map[string]bool{
 	"campus_dns": true, "probe_ips": true, "login_page": true,
 	"user_agent": true, "ssl_verify": true, "login_form": true,
+	// 异校端点/选路键也在高级设置区：列进本表，api 的 ValidateConfig 预校验
+	// 才能看见它们（否则非法端点要等凭据落盘后才被 SaveConfig 拒绝——半写）。
+	// 写入仍是 updateIniFields 写 [keeper]，与其它文本键同路。
+	"login_path": true, "flux_path": true, "probe_host": true,
+	"probe_path": true, "net_mode": true, "login_page_marks": true,
 }
 
 var advancedResponseKeys = map[string]bool{
@@ -52,6 +61,12 @@ func advancedConfigView(path string) map[string]string {
 		"login_timeout":     fmt.Sprint(int(cfg.LoginTimeout.Seconds())),
 		"probe_ips":         strings.Join(cfg.ProbeIPs, ","),
 		"login_page":        cfg.LoginPage,
+		"login_path":        cfg.LoginPath,
+		"flux_path":         cfg.FluxPath,
+		"probe_host":        cfg.ProbeHost,
+		"probe_path":        cfg.ProbePath,
+		"net_mode":          cfg.NetMode,
+		"login_page_marks":  strings.Join(cfg.LoginPageMarks, ","),
 		"user_agent":        cfg.UserAgent,
 		"ssl_verify":        strconv.FormatBool(cfg.SSLVerify),
 		"portal_down_wait":  fmt.Sprint(int(cfg.PortalDownWait.Seconds())),
@@ -68,6 +83,13 @@ func advancedConfigView(path string) map[string]string {
 // defaultAdvancedConfig 缺配置时给面板的回落值（与 loadDaemonConfig 的默认值同源）。
 func defaultAdvancedConfig() daemonConfig {
 	c := daemonConfig{
+		// 异校端点/选路键与 loadDaemonConfig 同源：路径取 protocol 与
+		// default* 常量，避免面板回落值和守护默认值各写一份。
+		LoginPath:        protocol.DefaultLoginPath,
+		FluxPath:         defaultFluxPath,
+		ProbeHost:        defaultProbeHost,
+		ProbePath:        defaultProbePath,
+		NetMode:          NetModeAuto,
 		ProbeTimeout:     3 * time.Second,
 		Interval:         3 * time.Second,
 		LoginTimeout:     6 * time.Second,
@@ -107,6 +129,29 @@ func validateAdvancedConfig(values map[string]string) error {
 			if _, err := protocol.ParseForm(v); err != nil {
 				return fmt.Errorf("login_form: %w", err)
 			}
+		case k == "login_path" || k == "flux_path" || k == "probe_path":
+			// 端点路径必须是绝对路径且不含空白：带空格的请求行会被门户当成
+			// 畸形请求（换行已由上面的通用检查拦住，防注入新键/新节）。
+			if !strings.HasPrefix(v, "/") {
+				return fmt.Errorf("%s 必须以 / 开头，实际 %q", k, v)
+			}
+			if strings.ContainsAny(v, " \t") {
+				return fmt.Errorf("%s 不能含空白，实际 %q", k, v)
+			}
+		case k == "probe_host":
+			// Host 头含空白会被拆成多个头/畸形请求，写入前拒绝。
+			if strings.ContainsAny(v, " \t") {
+				return fmt.Errorf("%s 不能含空白，实际 %q", k, v)
+			}
+		case k == "net_mode":
+			switch v {
+			case NetModeAuto, NetModeBound, NetModeSystem:
+			default:
+				return fmt.Errorf("net_mode 只能是 auto/bound/system，实际 %q", v)
+			}
+		case k == "login_page_marks":
+			// 只拦换行（上面已做）：逗号分隔由 keeper.SplitMarks 消费，
+			// 空值 = 默认 ac_portal/pwdLogin。
 		case advancedTextKeys[k] || advancedResponseKeys[k]:
 			// 文本类：只拦换行（上面已做），其余按原样保存。
 		default:
@@ -130,6 +175,8 @@ func saveConfigValues(values map[string]string) error {
 			common[k] = v
 		}
 	}
+	// 异校端点/选路键与所有高级键同一闸：非法值必须在任何写入之前拒绝
+	// （否则凭据先落盘、配置后被拒就是半写）。
 	if err := validateAdvancedConfig(advanced); err != nil {
 		return err
 	}

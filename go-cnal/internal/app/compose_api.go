@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"cnal/internal/api"
+	"cnal/internal/buildinfo"
 	"cnal/internal/keeper"
 )
 
@@ -38,9 +39,12 @@ func newAPI(cfg *daemonConfig, p *plumbing, d *keeper.Daemon) *api.Server {
 			Color:   api.Color(state),
 			V6State: v6State,
 			V6Label: keeper.V6Label(v6State),
-			V4Src:   srcStr(p.portal.Source()), // 重发现后读当前绑定源，不是启动时的旧值
-			V6Src:   srcStr(p.currentV6()),     // 注入/轮换后的当前 v6 源，不重新枚举网卡
-			Route:   p.routeText(),             // 当前门户路径（绑源钉 IP / 系统栈 + 原因）
+			// 内核版本（唯一出处 buildinfo.Kernel）：面板与安卓都吃这个键，
+			// 双端版本是否一致不再靠人记。
+			KernelVersion: buildinfo.Kernel,
+			V4Src:         srcStr(p.portal.Source()), // 重发现后读当前绑定源，不是启动时的旧值
+			V6Src:         srcStr(p.currentV6()),     // 注入/轮换后的当前 v6 源，不重新枚举网卡
+			Route:         p.routeText(),             // 当前门户路径（绑源钉 IP / 系统栈 + 原因）
 			// 双读数（2026-11-18）：认证与用户路径分开报，不一致时并列显示。
 			AuthState:   h.Auth,
 			UserPath:    h.UserPath,

@@ -23,6 +23,9 @@ func main() {
 	cfgPath := fs.String("config", "", "守护同款 ini 路径（[keeper] 节）")
 	printURL := fs.Bool("print-panel-url", false, "打印面板 URL 后继续运行（URL 含 token，只贴给自己）")
 	openPanel := fs.Bool("open-panel", false, "启动后直接打开原生面板窗口")
+	// 看护计划任务（install.ps1 注册，每 5 分钟一次）用 --quiet：任务计划程序
+	// 无人值守，弹窗只会堆积在用户桌面上；已有实例/配置未就绪都静默退出。
+	quiet := fs.Bool("quiet", false, "看护任务模式：已有实例或配置未就绪时静默退出（不弹窗）")
 	fs.Parse(os.Args[1:])
 	if *cfgPath == "" {
 		// 缺省即 Python 守护同款 config.ini：新机双击 cnalw 不用记路径。
@@ -33,7 +36,9 @@ func main() {
 	// 撞门户反暴力冻结（2026-11-08 用户实证）。锁是 OS 级字节锁，进程死了
 	// 自动释放，不存在残留锁阻塞重启。
 	if release, ok := app.AcquireInstanceLock(); !ok {
-		showMessage("校园网守护已在运行（托盘图标在任务栏通知区）。\n本实例将退出，不重复登录。", "校园网守护")
+		if !*quiet {
+			showMessage("校园网守护已在运行（托盘图标在任务栏通知区）。\n本实例将退出，不重复登录。", "校园网守护")
+		}
 		os.Exit(0)
 	} else {
 		defer release()
@@ -45,6 +50,11 @@ func main() {
 		if _, ok := app.AsSetupError(err); !ok {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(2)
+		}
+		// 看护任务无人值守：首跑配置面板留给用户手动启动托盘时弹，
+		// 这里静默退出（任务计划程序每 5 分钟再来一次，不堆弹窗）。
+		if *quiet {
+			os.Exit(0)
 		}
 		if !runSetup(*cfgPath) {
 			os.Exit(0) // 引导已给（保存后重启），不是错误退出
@@ -97,13 +107,13 @@ func main() {
 		// 面板「状态日志」依赖这个文件；不弹模态框阻塞启动，但失败必须可见
 		// （终端启动时 stderr 可见；GUI 下面板日志会显示「暂无日志」）。
 		fmt.Fprintf(os.Stderr, "状态日志不可写 %s: %v（面板日志将报错）\n", logPath, err)
-		} else {
-			defer rw.Close()
-			// 空窗自报（2026-11-13 停搏无痕教训）：上次心跳距现在超 30 分钟即
-			// 补一行「心跳空窗」，把停搏从「翻日志才知道」变成「启动即告」。
-			// 只读既有文件尾部 8KB，不打探测、不改判定。
-			app.AnnotateHeartbeatGap(logPath, rw, time.Now, 30*time.Minute)
-			a.Logger = app.NewTransitionLogger(rw, time.Now)
+	} else {
+		defer rw.Close()
+		// 空窗自报（2026-11-13 停搏无痕教训）：上次心跳距现在超 30 分钟即
+		// 补一行「心跳空窗」，把停搏从「翻日志才知道」变成「启动即告」。
+		// 只读既有文件尾部 8KB，不打探测、不改判定。
+		app.AnnotateHeartbeatGap(logPath, rw, time.Now, 30*time.Minute)
+		a.Logger = app.NewTransitionLogger(rw, time.Now)
 		a.Heart = app.NewHeartbeatLogger(rw, time.Now) // 与迁移行同文件（复盘 §3.1）
 		// 门户选路/物理源日志同写状态日志（GUI 无 stdout）：面板 /logs 能看到
 		// 「这一拍走了哪条路、为什么」——设计 §8 第一期第 4 项。
@@ -219,63 +229,63 @@ func onTrayReady(a *app.App) func() {
 			systray.Quit()
 		}()
 
-			// tick 循环：心跳每拍必记（A1 漏拍测量，复盘 §3.1）；Observe 迁移
-			// 才落「状态:」行（与 Python keeper.log 对齐）；Beat 无条件落「拍:」行。
-			go func() {
-				last := ""
-				lastDetail := ""
-				lastDegraded := false // 「在线且受限」的边沿记忆（气泡只在进窗时弹一次）
-				icons := newIconCache() // 同 (色,形) 只画一次（状态抖动时不重复编码）
-				for {
-					a.Daemon.Tick()
-					state := a.Daemon.StateForUI() // 加锁读，避免与 Tick 写竞态
-					_, detail, _, _, _ := a.Daemon.View() // 每拍重读：L2/v6 文案变化不改 state，tooltip 要跟上
-					if a.Logger != nil {
-						_, detail, _, _, _ := a.Daemon.View()
-						a.Logger.Observe(state, detail) // 迁移才写（内部去重）
-					}
-					if a.Heart != nil {
-						_, detail, _, _, _ := a.Daemon.View()
-						a.Heart.Beat(state, detail) // 每拍必写（A1 漏拍测量）
-					}
-					if state != last || detail != lastDetail {
-						snap := a.API.Snapshot()
-						ico, err := icons.get(snap.Color, shapeForState(state))
-						if err != nil {
-							// 静默跳过是 2026-11-07 图标空白事故的根因：失败必须可见。
-							// cnalw 是 GUI 子系统（无控制台），可见落点 = 状态日志文件。
-							msg := fmt.Sprintf("%s WARN 图标生成失败 state=%s color=%s: %v\n",
-								time.Now().Format("2006-01-02 15:04:05"), state, snap.Color, err)
-							if f, oerr := os.OpenFile(app.LogFilePath(),
-								os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600); oerr == nil {
-								_, _ = f.WriteString(msg)
-								_ = f.Close()
-							}
-						} else {
-							systray.SetIcon(ico)
-						}
-						systray.SetTooltip(tooltipLine(snap)) // 全量读数（排查第一现场）
-						mState.SetTitle(statusLine(snap))     // 菜单行短形态（2026-11-22 修复项 4）
-						if a.Daemon.AutoReconnectOn() {
-							mAutoConn.Check()
-						} else {
-							mAutoConn.Uncheck()
-						}
-						last = state
-						lastDetail = detail
-					}
-					// 风控窗口气泡：只在「在线且受限」的上升沿弹一次——离线/免认证态不发
-					//（「认证正常」与实情不符）；恢复后下一个窗口再弹，不是每拍弹。
-					restricted := a.Daemon.L2RestrictedOnUI()
-					degraded := state == keeper.StateOnline && restricted
-					if degraded && !lastDegraded {
-						title, body := l2BalloonMessage()
-						showBalloon(title, body, false)
-					}
-					lastDegraded = degraded
-					time.Sleep(a.Cfg.Interval)
+		// tick 循环：心跳每拍必记（A1 漏拍测量，复盘 §3.1）；Observe 迁移
+		// 才落「状态:」行（与 Python keeper.log 对齐）；Beat 无条件落「拍:」行。
+		go func() {
+			last := ""
+			lastDetail := ""
+			lastDegraded := false   // 「在线且受限」的边沿记忆（气泡只在进窗时弹一次）
+			icons := newIconCache() // 同 (色,形) 只画一次（状态抖动时不重复编码）
+			for {
+				a.Daemon.Tick()
+				state := a.Daemon.StateForUI()        // 加锁读，避免与 Tick 写竞态
+				_, detail, _, _, _ := a.Daemon.View() // 每拍重读：L2/v6 文案变化不改 state，tooltip 要跟上
+				if a.Logger != nil {
+					_, detail, _, _, _ := a.Daemon.View()
+					a.Logger.Observe(state, detail) // 迁移才写（内部去重）
 				}
-			}()
+				if a.Heart != nil {
+					_, detail, _, _, _ := a.Daemon.View()
+					a.Heart.Beat(state, detail) // 每拍必写（A1 漏拍测量）
+				}
+				if state != last || detail != lastDetail {
+					snap := a.API.Snapshot()
+					ico, err := icons.get(snap.Color, shapeForState(state))
+					if err != nil {
+						// 静默跳过是 2026-11-07 图标空白事故的根因：失败必须可见。
+						// cnalw 是 GUI 子系统（无控制台），可见落点 = 状态日志文件。
+						msg := fmt.Sprintf("%s WARN 图标生成失败 state=%s color=%s: %v\n",
+							time.Now().Format("2006-01-02 15:04:05"), state, snap.Color, err)
+						if f, oerr := os.OpenFile(app.LogFilePath(),
+							os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600); oerr == nil {
+							_, _ = f.WriteString(msg)
+							_ = f.Close()
+						}
+					} else {
+						systray.SetIcon(ico)
+					}
+					systray.SetTooltip(tooltipLine(snap)) // 全量读数（排查第一现场）
+					mState.SetTitle(statusLine(snap))     // 菜单行短形态（2026-11-22 修复项 4）
+					if a.Daemon.AutoReconnectOn() {
+						mAutoConn.Check()
+					} else {
+						mAutoConn.Uncheck()
+					}
+					last = state
+					lastDetail = detail
+				}
+				// 风控窗口气泡：只在「在线且受限」的上升沿弹一次——离线/免认证态不发
+				//（「认证正常」与实情不符）；恢复后下一个窗口再弹，不是每拍弹。
+				restricted := a.Daemon.L2RestrictedOnUI()
+				degraded := state == keeper.StateOnline && restricted
+				if degraded && !lastDegraded {
+					title, body := l2BalloonMessage()
+					showBalloon(title, body, false)
+				}
+				lastDegraded = degraded
+				time.Sleep(a.Cfg.Interval)
+			}
+		}()
 	}
 }
 

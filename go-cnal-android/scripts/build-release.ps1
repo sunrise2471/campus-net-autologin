@@ -1,6 +1,12 @@
 # Release 签名构建：口令从 Windows Credential Manager 读，只在本进程内存里，
 # 不落文件、不进命令行日志。keystore 在仓库外（默认 D:\workspace\secrets\cnal-release.jks）。
 # 用法：powershell -ExecutionPolicy Bypass -File scripts/build-release.ps1
+#       [-SkipAar]  # 跳过 AAR 重编（仅调试签名/打包流程时用）
+#
+# 默认强制重编 AAR：手机跑旧内核的根因是 app/libs/mobile.aar 被手工复用，
+# 源码已升级但 AAR 还是上一次的。发布入口每次都从 go-cnal/mobile 重新 bind，
+# 失败即中止（绝不带着旧 AAR 打 release 包）。
+param([switch]$SkipAar)
 $ErrorActionPreference = 'Stop'
 
 # cmdkey 不提供读回密码的 API，用 Windows Credential API 从 keyring 取。
@@ -37,6 +43,34 @@ $env:CNAL_SIGN_KEYPASS = $blob
 
 Push-Location (Join-Path $PSScriptRoot '..')
 try {
+    if (-not $SkipAar) {
+        # 内核版本唯一出处 = go-cnal/internal/buildinfo/buildinfo.go 的 const Kernel
+        # （与 Windows 面板/AAR 导出同源）；这里只解析用于打印，不另存副本。
+        $buildinfo = Join-Path $PSScriptRoot '..\..\go-cnal\internal\buildinfo\buildinfo.go'
+        $kernel = 'unknown'
+        if (Test-Path $buildinfo) {
+            $m = Select-String -Path $buildinfo -Pattern 'const Kernel = "([^"]+)"'
+            if ($m) { $kernel = $m.Matches[0].Groups[1].Value }
+        }
+
+        # 强制从 Go 源码重编 AAR（-o 覆盖 app/libs/mobile.aar）。gomobile 必须在
+        # go-cnal 模块根执行（./mobile 是模块内包），脚本此时在 go-cnal-android，
+        # 所以 Push/Pop 局部切换，不污染外层 finally 的目录栈。
+        $goDir = (Resolve-Path (Join-Path $PSScriptRoot '..\..\go-cnal')).Path
+        $aar = Join-Path (Resolve-Path (Join-Path $PSScriptRoot '..')).Path 'app\libs\mobile.aar'
+        $env:GOPROXY = 'https://goproxy.cn,direct'
+        Push-Location $goDir
+        try {
+            & gomobile bind -target=android/arm64 -androidapi 29 -javapkg dev.cnal -o $aar ./mobile
+            if ($LASTEXITCODE -ne 0) { throw "gomobile bind 失败（exit=$LASTEXITCODE）——不带着旧 AAR 打 release" }
+        } finally {
+            Pop-Location
+        }
+        if (-not (Test-Path $aar)) { throw "AAR 未生成：$aar" }
+        $aarFile = Get-Item $aar
+        Write-Output ("AAR: {0}  ({1:N1} MB)  内核 {2}" -f $aarFile.FullName, ($aarFile.Length / 1MB), $kernel)
+    }
+
     # 不 --offline：release 的 lintVital 任务需联网取 lint-gradle（首次构建一次即可，之后走缓存）
     & .\gradlew :app:assembleRelease
     if ($LASTEXITCODE -ne 0) { throw "release 构建失败" }

@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 自适应图标前景：平顶圆角肩收尖底盾牌（与 internal/icondraw 同形）。
+     108dp 画布内缩放到 66dp 安全区居中：scale 2.0625，translate 21,18.94。 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <group
+        android:scaleX="2.0625"
+        android:scaleY="2.0625"
+        android:translateX="21"
+        android:translateY="18.94">
+        <path
+            android:fillColor="@color/accent"
+            android:pathData="M6.5,4L25.5,4C27.2,4,28,4.8,28,6.5L28,14.5C28,21.2,23.8,26.4,16,30C8.2,26.4,4,21.2,4,14.5L4,6.5C4,4.8,4.8,4,6.5,4Z" />
+    </group>
+</vector>

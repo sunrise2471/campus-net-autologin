@@ -18,9 +18,11 @@ func TestStateIconShapeCacheHits(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if &a[0] == &b[0] {
-		// 允许同一底层数组返回两次——命中缓存的标志恰恰是共享。
-		t.Log("两次返回共享底层数组（缓存命中）")
+	if len(a) == 0 || len(b) == 0 {
+		t.Fatal("ICO 不得为空")
+	}
+	if &a[0] != &b[0] {
+		t.Fatal("缓存命中应返回同一底层数组（不相等说明第二次又生成了一遍）")
 	}
 	if string(a) != string(b) {
 		t.Error("缓存命中应返回相同字节")

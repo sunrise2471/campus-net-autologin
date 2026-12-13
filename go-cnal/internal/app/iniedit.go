@@ -18,8 +18,11 @@ func updateIniFields(values map[string]string) error {
 		// auto_account_correct（2026-12-10 事故后默认关）：面板热改要能落盘，
 		// 否则重启后开关回到默认，用户以为没保存成功。
 		"auto_account_correct": true,
-		"bind_ip":             true,
-		"login_path":          true} // login_path 只由首跑探测补默认，面板不提交
+		"bind_ip":              true,
+		// ac_portal 族异校差异键（advanced.go 的 portalKeys 同源）：面板可改，
+		// 直接写 [keeper] 段；校验在 saveConfigValues 里先于写入。
+		"login_path": true, "flux_path": true, "probe_host": true,
+		"probe_path": true, "net_mode": true, "login_page_marks": true}
 	// 面板高级设置区复用同一份键集合：不在这里再抄一遍白名单（漏一个键
 	// 会让面板保存显示成功、ini 却没变化）。
 	for k := range advancedKeeperKeys {

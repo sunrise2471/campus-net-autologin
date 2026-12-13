@@ -7,13 +7,13 @@ import (
 	"testing"
 )
 
-// 行为：品牌图标（exe 图标）四档尺寸统一盾牌轮廓，与托盘状态图标同几何
+// 行为：品牌图标（exe 图标）多档尺寸统一盾牌轮廓，与托盘状态图标同几何
 // 同源（盾牌几何只画一处，两处共用）。检测与 icon_shape_test 同判据：
-// 顶部尖顶为实心区、底部两角收口；16px 档托盘缩放场景可见。
+// 顶部平边为实心区、底部收尖且两角收口；16px 档托盘缩放场景可见。
 
 func TestBrandIconIsShieldShaped(t *testing.T) {
 	decode := func(size int) image.Image {
-		img, err := png.Decode(bytes.NewReader(icoPng(size)))
+		img, err := png.Decode(bytes.NewReader(brandPNG(size)))
 		if err != nil {
 			t.Fatalf("%dpx 解码失败: %v", size, err)
 		}
@@ -55,10 +55,13 @@ func TestBrandIconIsShieldShaped(t *testing.T) {
 
 	// 32px：完整盾牌特征（与托盘图标同判据）。
 	img := decode(32)
-	if !hasSolidPixel(img, 15, 18, 1, 4) {
-		t.Error("32px：顶部尖顶无实心像素，不是盾牌轮廓")
+	if !hasSolidPixel(img, 9, 23, 4, 7) {
+		t.Error("32px：顶部平边无实心像素，不是盾牌轮廓")
 	}
-	if hasPixel(img, 0, 3, 25, 32) || hasPixel(img, 29, 32, 22, 32) {
+	if !hasPixel(img, 14, 18, 27, 32) {
+		t.Error("32px：底部收尖缺失")
+	}
+	if hasPixel(img, 0, 3, 24, 32) || hasPixel(img, 29, 32, 24, 32) {
 		t.Error("32px：底部两角有像素，盾牌未收口")
 	}
 

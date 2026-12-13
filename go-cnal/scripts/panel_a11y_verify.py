@@ -40,6 +40,27 @@ BODIES = {
     "/rebindv6": {"ok": True},
 }
 
+# 常见真实状态：双通道 + 双读数 + 最近动作 + 长路径。420×760 单屏回归用它，
+# 不用只含 label/detail 的极简状态（2026-12-13 审查：极简状态掩盖溢出）。
+REAL_STATE = {
+    "state": "online", "label": "在线", "color": "#4f9d63",
+    "detail": "出口受限（观察：大众站 TLS 被重置，等待恢复）",
+    "auth_state": "online", "user_path": "broken", "reason_label": "出口受限（观察）",
+    "last_action": "自动登录", "last_action_at": "2026-12-13T12:00:00+08:00",
+    "v4_src": "172.29.153.208", "v6_src": "2001:250:3003:aa:29:56:d6da:744b",
+    "route": "绑定网卡 IP（绑定解析成功（钉 1.1.1.2:443））｜接口绑定 WLAN 2（#9）",
+    "extra": {"session_dead": False, "free_mode": False},
+    "channels": [
+        {"iface": "以太网", "ip": "10.141.53.34", "state": "unauth", "label": "已连接未认证"},
+        {"iface": "WLAN 2", "ip": "172.29.153.208", "state": "authed", "label": "已认证"},
+    ],
+    "unauth_sources": [],
+    "flux": {"used": "10.3844G", "quota": "12G", "has_percent": True,
+             "percent": 87, "level": "warn"},
+}
+ZERO_STATE = dict(REAL_STATE, flux={"used": "0M", "quota": "4G",
+                                   "has_percent": True, "percent": 0, "level": "ok"})
+
 # 面板里所有"用户会点/会输入"的元素。CSS 选择器覆盖到每一个，漏一个就是
 # 触屏上有一个 28px 的小靶子（intentional-design 绝对标准 ≥44×44）。
 INTERACTIVE = [
@@ -50,6 +71,8 @@ INTERACTIVE = [
     "#f-account", "#f-user", "#f-pass", "#f-server", "#f-bindip",
     "#f-auto", "#f-campus-dns", "#f-interval", "#f-probe-timeout",
     "#f-login-timeout", "#f-probe-ips", "#f-login-page", "#f-user-agent",
+    "#f-login-path", "#f-flux-path", "#f-probe-host", "#f-probe-path",
+    "#f-net-mode", "#f-login-page-marks",
     "#f-portal-down-wait", "#f-reject-backoff", "#f-transient-backoff",
     "#f-ssl-verify", "#f-success-marks", "#f-negative-marks",
     "#f-transient-marks", "#f-freeze-marks", "#f-login-form",
@@ -65,6 +88,8 @@ def check(name, ok, detail=""):
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
+    state_body = None  # 测试可在运行中替换 /state 应答
+
     def log_message(self, *args):
         pass
 
@@ -75,6 +100,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Cache-Control", "no-store")
+        elif path == "/state" and self.state_body is not None:
+            body = json.dumps(self.state_body).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
         elif path in BODIES:
             body = json.dumps(BODIES[path]).encode()
             self.send_response(200)
@@ -145,6 +174,19 @@ def main():
                   not under and not missing,
                   ("不足: " + ", ".join(under) + "; ") if under else "" +
                   ("缺失: " + ", ".join(missing) if missing else ""))
+
+            # 异校 ac_portal 族差异键必须能在面板里配齐（不改 ini）：6 个控件
+            # 存在，且选路模式下拉正好是 auto/bound/system 三档。
+            portal = pg.evaluate("""() => {
+                const ids = ['f-login-path', 'f-flux-path', 'f-probe-host',
+                             'f-probe-path', 'f-net-mode', 'f-login-page-marks'];
+                const sel = document.getElementById('f-net-mode');
+                return {missing: ids.filter(id => !document.getElementById(id)),
+                        modes: sel ? [...sel.options].map(o => o.value) : null};
+            }""")
+            check("异校端点/选路 6 个控件齐全", not portal["missing"], str(portal))
+            check("选路模式下拉含 auto/bound/system 三档",
+                  portal["modes"] == ["auto", "bound", "system"], str(portal))
 
             # 窄屏真实数据：免认证时段行的「删除」按钮不得被挤成竖排两行。
             # 375px 视口下卡片内宽 327px，两个固定 108px 的 time 输入会把
@@ -267,6 +309,54 @@ def main():
             check("375/768/1280 三档均无横向溢出且卡片收在 480px 内",
                   all(not v["overflow"] and v["card"] <= 481 for v in widths.values()),
                   str(widths))
+
+            # 420×760（WebView2 固定窗口）+ 常见真实状态：状态页必须单屏。
+            Handler.state_body = REAL_STATE
+            pg420 = b.new_page(viewport={"width": 420, "height": 760})
+            pg420.goto(url, wait_until="load", timeout=20000)
+            pg420.wait_for_timeout(700)
+            single = pg420.evaluate("""() => ({
+                scroll: document.documentElement.scrollHeight,
+                percent: document.getElementById('flux-percent').textContent.trim(),
+                now: document.getElementById('flux-track').getAttribute('aria-valuenow'),
+            })""")
+            check("420×760 真实状态页单屏", single["scroll"] <= 760, str(single))
+            check("87% 进度条读数为 87%", single["percent"] == "87%" and single["now"] == "87", str(single))
+            pg420.screenshot(path=str(SHOTS / "panel-420.png"))
+
+            # 0% 是有效值：旧内核 omitempty 会省掉 percent，面板必须显示 0% 而不是 NaN。
+            Handler.state_body = ZERO_STATE
+            pg0 = b.new_page(viewport={"width": 420, "height": 760})
+            pg0.goto(url, wait_until="load", timeout=20000)
+            pg0.wait_for_timeout(700)
+            zero = pg0.evaluate("""() => ({
+                percent: document.getElementById('flux-percent').textContent.trim(),
+                now: document.getElementById('flux-track').getAttribute('aria-valuenow'),
+            })""")
+            check("0% 流量显示 0% 且 aria-valuenow=0",
+                  zero["percent"] == "0%" and zero["now"] == "0", str(zero))
+
+            # 首跑模式：运行期卡片与 tabs 必须真的 display:none（hidden 不得被
+            # .actions/.tabs 的 display 覆盖），状态卡要拉到 /state 显示「在线」。
+            Handler.state_body = REAL_STATE
+            pgs = b.new_page(viewport={"width": 420, "height": 760})
+            pgs.goto(url + "&setup=1", wait_until="load", timeout=20000)
+            pgs.wait_for_timeout(700)
+            setup = pgs.evaluate("""() => ({
+                tabs: getComputedStyle(document.getElementById('tabs')).display,
+                actions: getComputedStyle(document.getElementById('actions-card')).display,
+                flux: getComputedStyle(document.getElementById('flux-card')).display,
+                network: getComputedStyle(document.getElementById('group-network')).display,
+                advanced: getComputedStyle(document.getElementById('group-advanced')).display,
+                label: document.getElementById('label').textContent.trim(),
+            })""")
+            check("首跑模式隐藏 tabs/动作/流量/网络组",
+                  setup["tabs"] == "none" and setup["actions"] == "none" and
+                  setup["flux"] == "none" and setup["network"] == "none", str(setup))
+            # 高级区（含新增的 6 个异校控件）首跑仍整体隐藏：端点由探测/默认补，
+            # 不给首跑用户暴露未确认的校事实。
+            check("首跑模式隐藏高级设置区", setup["advanced"] == "none", str(setup))
+            check("首跑模式状态卡已读取 /state", setup["label"] == "在线", str(setup))
 
             check("真浏览器控制台无 error", not errs, "; ".join(errs[:3]))
             b.close()

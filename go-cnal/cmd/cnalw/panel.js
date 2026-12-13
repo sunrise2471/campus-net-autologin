@@ -25,23 +25,23 @@ function setGlyph(color, state) {
   const g = document.getElementById("glyph");
   g.replaceChildren();
   const shape = SHAPES[state] || "lamp";
-  // 盾牌路径（与托盘图标/internal/icondraw 同顶点，圆角盾牌）：
-  // 环带用描边（stroke-linejoin: round 圆角，与 icondraw 圆角多边形同工艺）。
-  const OUTER = "M16,3L27,8L27,17L21,28L16,29L11,28L5,17L5,8Z";
+  // 盾牌路径（与托盘图标/internal/icondraw 同形，平顶圆角肩收尖底）：
+  // 环带用描边（stroke-linejoin: round），与 icondraw 曲线轮廓同工艺。
+  const OUTER = "M6.5,4L25.5,4C27.2,4,28,4.8,28,6.5L28,14.5C28,21.2,23.8,26.4,16,30C8.2,26.4,4,21.2,4,14.5L4,6.5C4,4.8,4.8,4,6.5,4Z";
   if (shape === "solid") {
     g.appendChild(svgEl("path", { d: OUTER, fill: "currentColor" }));
     return;
   }
   g.appendChild(svgEl("path", {
     d: OUTER, fill: "none", stroke: "currentColor",
-    "stroke-width": 3.5, "stroke-linejoin": "round",
+    "stroke-width": 3, "stroke-linejoin": "round",
   }));
   if (shape === "ring_slash") {
     g.appendChild(svgEl("line", {
-      x1: 9, y1: 23, x2: 23, y2: 9, stroke: "currentColor", "stroke-width": 2.4,
+      x1: 9.2, y1: 22.8, x2: 22.8, y2: 9.2, stroke: "currentColor", "stroke-width": 2.4,
     }));
   } else if (shape === "lamp") {
-    g.appendChild(svgEl("circle", { cx: 16, cy: 16, r: 5, fill: "currentColor" }));
+    g.appendChild(svgEl("circle", { cx: 16, cy: 16, r: 5.2, fill: "currentColor" }));
   }
 }
 
@@ -68,11 +68,22 @@ async function refresh() {
     document.getElementById("rebind-btn").hidden = s.v6_state !== "offline";
     renderFlux(s.flux);
     const t = new Date();
-    document.getElementById("meta").textContent =
-      "更新于 " + t.toLocaleTimeString("zh-CN", { hour12: false });
+    let meta = "更新于 " + t.toLocaleTimeString("zh-CN", { hour12: false });
+    // 内核版本（唯一出处 internal/buildinfo）：双端排查版本错配时，
+    // 面板「内核 X」要与安卓关于页对得上才算同一版；旧内核无此键，不显示。
+    if (s.kernel_version) meta += " · 内核 " + s.kernel_version;
+    document.getElementById("meta").textContent = meta;
   } catch (e) {
+    // 失败不得留上一次的读数：用户会以为「已判死/在线」是当前状态。
     document.getElementById("label").textContent = "守护无响应";
     document.getElementById("detail").textContent = "回路 API 不可达（" + e.message + "）";
+    document.getElementById("readings").textContent = "";
+    document.getElementById("last-action").textContent = "";
+    for (const id of ["v4", "v6", "channels", "route", "sess", "free"]) {
+      document.getElementById(id).textContent = "—";
+    }
+    document.getElementById("rebind-btn").hidden = true;
+    renderFlux(null);
     setGlyph("", "paused");
   }
 }
@@ -135,26 +146,32 @@ function renderFlux(f) {
   const percent = document.getElementById("flux-percent");
   const bar = document.getElementById("flux-bar");
   const track = document.getElementById("flux-track");
+  const unknown = () => {
+    track.removeAttribute("aria-valuenow");
+    track.setAttribute("aria-valuetext", "未知");
+  };
   if (!f) {
     used.textContent = "未查询";
     quota.textContent = "";
     percent.textContent = "—";
     bar.style.width = "0";
     bar.removeAttribute("data-level");
-    track.setAttribute("aria-valuenow", "0");
+    unknown();
     return;
   }
   used.textContent = f.used || "已用未知";
   quota.textContent = f.quota ? "/ " + f.quota : "";
-  if (f.has_percent) {
+  // 旧内核的 percent 可能被 omitempty 省掉；0 是有效值，不能当未知。
+  if (f.has_percent && Number.isFinite(f.percent)) {
     const pct = Math.max(0, Math.min(100, Math.round(f.percent)));
     percent.textContent = pct + "%";
     bar.style.width = pct + "%";
     track.setAttribute("aria-valuenow", String(pct));
+    track.removeAttribute("aria-valuetext");
   } else {
     percent.textContent = "—";
     bar.style.width = "0";
-    track.setAttribute("aria-valuenow", "0");
+    unknown();
   }
   if (f.level === "warn" || f.level === "critical") {
     bar.setAttribute("data-level", f.level);
@@ -237,7 +254,7 @@ document.getElementById("rebind-btn").addEventListener("click", async (ev) => {
     document.getElementById("v6").textContent = "补绑失败：" + e.message;
   } finally {
     b.disabled = false;
-    b.textContent = "补绑 IPv6";
+    b.textContent = "补绑";
     refresh();
   }
 });

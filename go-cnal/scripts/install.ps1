@@ -67,6 +67,37 @@ if (-not $configReady) {
     $written = (Get-ItemProperty $runKey).$name
     if ($written -ne $value) { throw "写入校验失败：$written" }
     Write-Output "OK 自启已登记: $name"
+
+    # 4. 看护计划任务（每 5 分钟）：HKCU Run 只在登录时拉起一次，托盘进程
+    # 被任务管理器结束/崩溃后不会自己回来——断网就无人守护。计划任务用
+    # --quiet 兜底：已有实例或配置未就绪时静默退出，不弹窗、不重复登录。
+    # 重复安装先注销旧任务（不存在不算错），再登记保证动作路径/参数最新。
+    $watchdogName = "CampusNetAutoLogin-Go-Watchdog"
+    if (Get-ScheduledTask -TaskName $watchdogName -ErrorAction SilentlyContinue) {
+        Unregister-ScheduledTask -TaskName $watchdogName -Confirm:$false
+    }
+    $watchdogAction = New-ScheduledTaskAction `
+        -Execute (Join-Path $installDir "cnalw.exe") `
+        -Argument ('--config "{0}" --quiet' -f $configPath)
+    # 不指定 RepetitionDuration = 无限期重复（Windows 10+ 语义）。
+    $watchdogTrigger = New-ScheduledTaskTrigger -Once -At (Get-Date) `
+        -RepetitionInterval (New-TimeSpan -Minutes 5)
+    # 当前用户交互登录：托盘图标必须出现在用户会话里（服务账户看不到）。
+    $watchdogPrincipal = New-ScheduledTaskPrincipal `
+        -UserId ([System.Security.Principal.WindowsIdentity]::GetCurrent().Name) `
+        -LogonType Interactive -RunLevel Limited
+    # Hidden：不在任务计划程序里打扰用户；StartWhenAvailable：错过触发补跑；
+    # 电池策略：笔记本拔电也不停（守护不能因省电策略失效）。
+    $watchdogSettings = New-ScheduledTaskSettingsSet `
+        -Hidden -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
+        -MultipleInstances IgnoreNew
+    Register-ScheduledTask -TaskName $watchdogName -Action $watchdogAction `
+        -Trigger $watchdogTrigger -Principal $watchdogPrincipal -Settings $watchdogSettings `
+        -Description "校园网守护看护：每 5 分钟确认托盘在跑（已有实例时静默退出）" | Out-Null
+    if (-not (Get-ScheduledTask -TaskName $watchdogName -ErrorAction SilentlyContinue)) {
+        throw "看护任务登记校验失败：$watchdogName"
+    }
+    Write-Output "OK 看护任务已登记: $watchdogName（每 5 分钟，--quiet 静默兜底）"
 }
 
 Write-Output "换役提醒：Python 守护仍在跑时两者会并行——先退出 Python 托盘再登录。"

@@ -2,6 +2,7 @@ package dev.cnal.m0
 
 import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import dev.cnal.mobile.CredentialSink
@@ -9,6 +10,7 @@ import dev.cnal.mobile.Mobile
 import dev.cnal.mobile.SourceSink
 import java.io.File
 import java.security.KeyStore
+import java.security.UnrecoverableKeyException
 import java.time.ZoneId
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
@@ -23,6 +25,12 @@ import javax.crypto.spec.GCMParameterSpec
  * 凭据纪律：密码密文在 app 私有 SharedPreferences，密钥在 AndroidKeyStore
  * 不可导出；明文只在内存里交给 Go，任何文件/日志都不落密码。
  */
+/** 凭据健康度（不含量：只计数与当前用户名）。 */
+data class CredentialHealth(val saved: Int, val usable: Int, val current: String)
+
+/** 一次性导入条目（PC 端导出用；只在内存里短存，不写文件）。 */
+data class ImportAccount(val user: String, val pass: String, val server: String)
+
 object CnalKernel {
     private const val PREFS = "cnal-credentials"
     private const val KEY_ALIAS = "cnal-aes-gcm"
@@ -55,7 +63,9 @@ object CnalKernel {
             "; M1 首跑生成（端点路径与登录页指纹是校事实，异校请核对 README）\n" +
                 "[keeper]\n" +
                 "server = $s\n" +
-                "login_path = /ac_portal/login.php\n" +
+                // 端点唯一出处在 Go protocol 包（AAR 导出）；Kotlin 不再抄字面量，
+                // 否则 Go 侧改默认时手机首配会悄悄写回旧端点。
+                "login_path = ${Mobile.defaultLoginPath()}\n" +
                 "login_page = /ac_portal/default/pc.html?tabs=pwd\n" +
                 // 自动探测的指纹复核用。默认档 ac_portal/pwdLogin 在本校登录页
                 // 判负（正文 JS 渲染，2026-11-11 实测），模板随参考校一并给出；
@@ -75,11 +85,15 @@ object CnalKernel {
         val (entries, _) = loadEntries(context)
         val (iv, ct) = seal(pass)
         val next = AccountVault.upsert(entries, VaultEntry(user.trim(), iv, ct))
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+        // 凭据写入必须同步落盘：apply() 是异步的，写完立刻更新/杀进程可能丢
+        // （2026-12-12 保存后 12:16 更新，凭据账本变空，真机实证）。凭据是
+        // 低频写入，commit() 的阻塞成本可以忽略。
+        val ok = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
             .putString(KEY_ACCOUNTS, AccountVault.encode(next))
             .putString(KEY_CURRENT, user.trim())
             .remove("user").remove("iv").remove("ct") // 旧单槽已迁移
-            .apply()
+            .commit()
+        if (!ok) throw IllegalStateException("凭据写入失败（磁盘不可写）")
     }
 
     /**
@@ -110,6 +124,51 @@ object CnalKernel {
         }
     }
 
+    /**
+     * 凭据健康度（首屏状态行/启动错误共用）：saved=账本条目数，usable=能成功
+     * 解密的条目数，current=当前账号。只做计数，不返回密码/密文。
+     * 典型故障：账本在但 Keystore 密钥失效 → saved>0、usable=0；不能报成
+     * 「未配置账号密码」（2026-12-13 真机更新后实证）。
+     */
+    fun credentialHealth(context: Context): CredentialHealth {
+        val (entries, current) = loadEntries(context)
+        val usable = entries.count { runCatching { open(it) }.isSuccess }
+        return CredentialHealth(
+            saved = entries.size,
+            usable = usable,
+            current = AccountVault.pick(entries, current)?.user.orEmpty(),
+        )
+    }
+
+    /**
+     * 一次性导入 PC 端账号（迁移用）：逐条加密后合并进账本，只提交一次；
+     * 可选写入门户 server。调用方负责导入文件的删除（明文不长期驻留）。
+     * 返回导入条数；currentUser 为空时取第一条。
+     */
+    fun importAccounts(context: Context, accounts: List<ImportAccount>, currentUser: String): Int {
+        require(accounts.isNotEmpty()) { "导入列表为空" }
+        for (a in accounts) {
+            require(a.user.isNotBlank() && a.pass.isNotBlank()) { "导入条目账号或密码为空" }
+            if (a.server.isNotBlank()) require(isValidServer(a.server)) { "门户地址必须是 http(s):// 开头" }
+        }
+        var entries = loadEntries(context).first
+        for (a in accounts) {
+            val (iv, ct) = seal(a.pass)
+            entries = AccountVault.upsert(entries, VaultEntry(a.user.trim(), iv, ct))
+        }
+        val current = currentUser.trim().ifBlank { accounts.first().user.trim() }
+        val ok = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putString(KEY_ACCOUNTS, AccountVault.encode(entries))
+            .putString(KEY_CURRENT, current)
+            .remove("user").remove("iv").remove("ct")
+            .commit()
+        if (!ok) throw IllegalStateException("导入凭据写入失败（磁盘不可写）")
+        val server = accounts.firstOrNull { it.user.trim() == current && it.server.isNotBlank() }?.server
+            ?: accounts.firstOrNull { it.server.isNotBlank() }?.server
+        if (!server.isNullOrBlank()) saveServer(context, server)
+        return accounts.size
+    }
+
     /** 当前账号（面板/首屏回填）：ini 的 username 优先，退回账本的 current。 */
     fun savedUser(context: Context): String {
         val ini = File(context.filesDir, "config.ini")
@@ -135,13 +194,30 @@ object CnalKernel {
         return legacy to (p.getString("user", "") ?: "")
     }
 
-    /** AES-GCM 加密，返回 (iv, ct) 的 Base64。密钥在 AndroidKeyStore，不可导出。 */
+    /** AES-GCM 加密，返回 (iv, ct) 的 Base64。密钥在 AndroidKeyStore，不可导出。
+     *  密钥被系统失效（锁屏变更/密钥损坏）时删除重建，保证用户重新保存能成功。 */
     private fun seal(pass: String): Pair<String, String> {
+        return try {
+            sealWith(key(), pass)
+        } catch (e: KeyPermanentlyInvalidatedException) {
+            resetKey()
+            sealWith(key(), pass)
+        } catch (e: UnrecoverableKeyException) {
+            resetKey()
+            sealWith(key(), pass)
+        }
+    }
+
+    private fun sealWith(k: SecretKey, pass: String): Pair<String, String> {
         val c = Cipher.getInstance(TRANSFORM)
-        c.init(Cipher.ENCRYPT_MODE, key())
+        c.init(Cipher.ENCRYPT_MODE, k)
         val ct = c.doFinal(pass.toByteArray(Charsets.UTF_8))
         return Base64.encodeToString(c.iv, Base64.NO_WRAP) to
             Base64.encodeToString(ct, Base64.NO_WRAP)
+    }
+
+    private fun resetKey() {
+        runCatching { KeyStore.getInstance(KS).apply { load(null) }.deleteEntry(KEY_ALIAS) }
     }
 
     private fun open(e: VaultEntry): String {
@@ -190,9 +266,16 @@ object CnalKernel {
         })
         // 全量注入（当前账号最后）：Go 的内存凭据库是 /accounts 切换的唯一
         // 密码来源；只注入当前账号会让历史账号切换全部失败。
+        val health = credentialHealth(context)
+        if (health.saved == 0) {
+            throw IllegalStateException("未配置账号密码：请先在设置里保存")
+        }
+        if (health.usable == 0) {
+            throw IllegalStateException("账号密码已保存但无法解密（Keystore 密钥可能已失效）：请重新输入密码保存")
+        }
         val all = allCredentials(context)
         if (all.isEmpty()) {
-            throw IllegalStateException("未配置账号密码：请先在设置里保存")
+            throw IllegalStateException("凭据库无可用账号：请重新保存账号密码")
         }
         for ((u, p) in all) Mobile.setCredentials(u, p)
         injectSources(bound)
@@ -302,6 +385,16 @@ object CnalKernel {
     fun state(): String = Mobile.stateJSON()
     fun login() = Mobile.login()
     fun logs(): String = Mobile.logsJSON()
+
+    /** 内核版本（与面板「内核 X」同出处，报障时一眼确认手机跑的是哪一版）。 */
+    fun kernelVersion(): String = Mobile.kernelVersion()
+
+    /**
+     * 导入 PC 导出的配置包（schema v1，含明文密码）：Go 侧全量校验后写 ini、
+     * 存凭据，凭据经已注入的 CredentialSink 落 Keystore。调用方负责删导入文件。
+     */
+    fun importBundle(context: Context, jsonText: String): String =
+        Mobile.importBundle(File(context.filesDir, "config.ini").absolutePath, jsonText)
 
     /**
      * A4 绑网核对（只读、无凭据）：用注入的物理源向门户问「你看到我的地址是什么」。

@@ -34,8 +34,8 @@ func openPanelWindow(url string) error {
 			errCh <- fmt.Errorf("WebView2 初始化失败（运行时缺失？）")
 			return
 		}
-		// 尺寸按状态视图定：状态卡+动作+诊断+日志入口实测约 500px；设置视图
-		// 内容更长，允许滚动（2026-11-08 分栏后重新实测）。
+		// 尺寸按状态视图定：常见状态（双通道+双读数+最近动作）实测约
+		// 730–760px；超长诊断文本允许滚动。设置视图内容更长，滚动。
 		w.SetSize(420, 760, webview2.HintFixed)
 		w.Navigate(url)
 		w.Run() // 阻塞到窗口关闭

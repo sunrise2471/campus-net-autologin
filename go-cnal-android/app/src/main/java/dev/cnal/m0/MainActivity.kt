@@ -18,6 +18,8 @@ import android.widget.Toast
 import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
+import java.io.File
+import org.json.JSONObject
 
 /**
  * 产品首屏：状态摘要 + 「启动 M1 守护」/「打开面板」/「开发者选项」。
@@ -33,6 +35,12 @@ class MainActivity : Activity() {
     private val ui = Handler(Looper.getMainLooper())
     private lateinit var status: TextView
     private lateinit var server: EditText
+    private lateinit var credentialStatus: TextView
+
+    // 配置包导入请求码（onActivityResult 老式回调；本 app 无其它 startActivityForResult）。
+    private companion object {
+        const val REQ_IMPORT_BUNDLE = 1001
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -118,6 +126,14 @@ class MainActivity : Activity() {
             Button(this).apply {
                 text = "启动 M1 守护"
                 setOnClickListener {
+                    val h = CnalKernel.credentialHealth(this@MainActivity)
+                    if (h.usable == 0) {
+                        val why = if (h.saved == 0) "请先填写并保存账号密码"
+                        else "账号密码已保存但无法解密，请重新输入密码保存"
+                        Toast.makeText(this@MainActivity, why, Toast.LENGTH_LONG).show()
+                        renderCredentialStatus()
+                        return@setOnClickListener
+                    }
                     ContextCompat.startForegroundService(
                         this@MainActivity,
                         Intent(this@MainActivity, KeeperService::class.java)
@@ -152,16 +168,36 @@ class MainActivity : Activity() {
                 text = "自动探测门户（免手填）"
                 setOnClickListener { detectPortal(this) }
             },
+            Button(this).apply {
+                text = "从 PC 导入凭据"
+                setOnClickListener { importFromPc(this) }
+            },
         ))
+        // 配置包导入（schema v1，PC `cnal export` 产出）：系统文件选择器选
+        // cnal-config.json，一次搬齐配置+账号+密码。与「从 PC 导入凭据」并存：
+        // 旧格式（accounts-only）继续走原路径，零迁移成本。
+        root.addView(Button(this).apply {
+            text = "导入配置包（PC cnal export 导出）"
+            setOnClickListener { importConfigBundle(this) }
+        })
+
+        credentialStatus = TextView(this).apply {
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            setPadding(0, 0, 0, dp(4))
+        }
+        root.addView(credentialStatus)
 
         server = EditText(this).apply {
             hint = "门户地址（如 https://a.stu.edu.cn）"
             inputType = android.text.InputType.TYPE_TEXT_VARIATION_URI
             setText(CnalKernel.savedServer(this@MainActivity))
         }
-        val user = EditText(this).apply { hint = "账号" }
+        val user = EditText(this).apply {
+            hint = "账号"
+            setText(CnalKernel.savedUser(this@MainActivity))
+        }
         val pass = EditText(this).apply {
-            hint = "密码"
+            hint = "密码（已保存可留空）"
             inputType = android.text.InputType.TYPE_CLASS_TEXT or
                 android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
         }
@@ -172,16 +208,32 @@ class MainActivity : Activity() {
             Button(this).apply {
                 text = "保存配置/凭据"
                 setOnClickListener {
+                    val u = user.text.toString().trim()
+                    val pw = pass.text.toString()
+                    val health = CnalKernel.credentialHealth(this@MainActivity)
+                    // 密码留空且账号未变 = 只改门户，沿用已保存凭据（与 PC 面板
+                    // 「留空=不修改」同语义）；否则必须成对填写。
+                    val needCred = pw.isNotEmpty() || health.usable == 0 ||
+                        (u.isNotEmpty() && u != health.current)
                     val msg = runCatching {
                         CnalKernel.saveServer(this@MainActivity, server.text.toString())
-                        CnalKernel.saveCredentials(
-                            this@MainActivity, user.text.toString(), pass.text.toString())
-                        "配置与凭据已保存"
+                        if (needCred) {
+                            require(u.isNotEmpty() && pw.isNotEmpty()) { "账号和密码要成对填写" }
+                            CnalKernel.saveCredentials(this@MainActivity, u, pw)
+                            // 写完立刻回读：commit 失败/Keystore 异常不得只报「已保存」。
+                            require(CnalKernel.credentialHealth(this@MainActivity).usable > 0) {
+                                "凭据写入后无法读回，请重试"
+                            }
+                            pass.setText("")
+                        }
+                        renderCredentialStatus()
+                        if (needCred) "配置与凭据已保存" else "配置已保存（凭据沿用已保存的账号）"
                     }.getOrElse { "保存失败：${it.message}" }
                     Toast.makeText(this@MainActivity, msg, Toast.LENGTH_SHORT).show()
                 }
             },
         ))
+        renderCredentialStatus()
 
         // Android 15 edge-to-edge（targetSdk 35）：内容从屏幕顶画起，主题自带的
         // 窗口标题条会整段压住首屏文字（真机取证 2026-11-19：标题/副标题被盖、
@@ -209,6 +261,103 @@ class MainActivity : Activity() {
                 insets
             }
         }
+    }
+
+    /** 首屏凭据状态：区分「没保存」与「保存了但解不开」，不再让用户猜。 */
+    private fun renderCredentialStatus() {
+        if (!::credentialStatus.isInitialized) return
+        val h = CnalKernel.credentialHealth(this)
+        val (text, color) = when {
+            h.saved == 0 -> "凭据：未保存（填写账号和密码后保存）" to 0xFF8B919B.toInt()
+            h.usable == 0 -> "凭据：已保存但无法解密（请重新输入密码保存）" to 0xFFD1913F.toInt()
+            else -> ("凭据：已保存（${h.saved} 个账号" +
+                (if (h.current.isNotEmpty()) "，当前 ${h.current}" else "") + "）") to 0xFF4F9D63.toInt()
+        }
+        credentialStatus.text = text
+        credentialStatus.setTextColor(color)
+    }
+
+    /**
+     * 配置包导入：SAF 文件选择器（老式 onActivityResult，壳是纯 Activity 不引
+     * androidx.activity）。选中后后台线程读全文交给 Go 校验+落盘，凭据经
+     * CredentialSink 落 Keystore；成功后刷新状态行并回填门户地址。
+     */
+    private fun importConfigBundle(b: Button) {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "application/json"
+        }
+        startActivityForResult(
+            Intent.createChooser(intent, "选择配置包（cnal-config.json）"), REQ_IMPORT_BUNDLE)
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != REQ_IMPORT_BUNDLE || resultCode != RESULT_OK || data?.data == null) return
+        val uri = data.data!!
+        Toast.makeText(this, "导入中…", Toast.LENGTH_SHORT).show()
+        Thread({
+            val result = runCatching {
+                val text = contentResolver.openInputStream(uri)!!.use {
+                    it.readBytes().toString(Charsets.UTF_8)
+                }
+                CnalKernel.importBundle(this, text)
+            }
+            ui.post {
+                result.onSuccess { summary ->
+                    renderCredentialStatus()
+                    server.setText(CnalKernel.savedServer(this))
+                    Toast.makeText(this, "导入完成：$summary", Toast.LENGTH_LONG).show()
+                }.onFailure { e ->
+                    Toast.makeText(this, "导入失败：${e.message}", Toast.LENGTH_LONG).show()
+                }
+            }
+        }, "import-bundle").start()
+    }
+
+
+    /**
+     * 一次性导入 PC 导出的账号：读 app 外部目录 import-credentials.json
+     * （adb push 或文件管理器放入），导入成功后立即删除明文文件。
+     * 格式：{"current":"user","accounts":[{"user":"...","pass":"...","server":"..."}]}
+     */
+    private fun importFromPc(b: Button) {
+        if (!b.isEnabled) return
+        val f = File(getExternalFilesDir(null), "import-credentials.json")
+        if (!f.isFile) {
+            Toast.makeText(this,
+                "未找到导入文件：把 import-credentials.json 放到 ${f.parent}",
+                Toast.LENGTH_LONG).show()
+            return
+        }
+        b.isEnabled = false
+        b.text = "导入中…"
+        Thread({
+            val result = runCatching {
+                val root = JSONObject(f.readText(Charsets.UTF_8))
+                val arr = root.getJSONArray("accounts")
+                val list = (0 until arr.length()).map { i ->
+                    val o = arr.getJSONObject(i)
+                    ImportAccount(
+                        user = o.getString("user"),
+                        pass = o.getString("pass"),
+                        server = o.optString("server"),
+                    )
+                }
+                CnalKernel.importAccounts(this, list, root.optString("current"))
+            }
+            ui.post {
+                b.isEnabled = true
+                b.text = "从 PC 导入凭据"
+                result.onSuccess { n ->
+                    f.delete()
+                    renderCredentialStatus()
+                    Toast.makeText(this, "已导入 $n 个账号", Toast.LENGTH_LONG).show()
+                }.onFailure { e ->
+                    Toast.makeText(this, "导入失败：${e.message}", Toast.LENGTH_LONG).show()
+                }
+            }
+        }, "import-pc").start()
     }
 
     /**
@@ -277,7 +426,10 @@ class MainActivity : Activity() {
             .getOrDefault("读取失败")
         val detail = runCatching { org.json.JSONObject(snap).optString("detail") }
             .getOrDefault("")
-        status.text = "$label｜$detail"
+        // 内核版本随状态行显示（与面板「内核 X」同出处）：报障时一眼确认
+        // 手机跑的是哪一版，不用翻安装记录。取不到（旧 AAR）就省略。
+        val kv = runCatching { CnalKernel.kernelVersion() }.getOrNull().orEmpty()
+        status.text = if (kv.isEmpty()) "$label｜$detail" else "$label｜$detail（内核 $kv）"
     }
 
     private fun row(vararg buttons: Button): LinearLayout = LinearLayout(this).apply {

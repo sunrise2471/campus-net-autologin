@@ -55,6 +55,10 @@ const ADVANCED_FIELDS = {
   "campus_dns": "f-campus-dns", "interval": "f-interval",
   "probe_timeout": "f-probe-timeout", "login_timeout": "f-login-timeout",
   "probe_ips": "f-probe-ips", "login_page": "f-login-page",
+  // 异校 ac_portal 族差异键：不改 ini 也能配齐端点/选路/登录页指纹。
+  "login_path": "f-login-path", "flux_path": "f-flux-path",
+  "probe_host": "f-probe-host", "probe_path": "f-probe-path",
+  "net_mode": "f-net-mode", "login_page_marks": "f-login-page-marks",
   "user_agent": "f-user-agent", "portal_down_wait": "f-portal-down-wait",
   "reject_backoff": "f-reject-backoff", "transient_backoff": "f-transient-backoff",
   "ssl_verify": "f-ssl-verify", "success_marks": "f-success-marks",
@@ -167,20 +171,25 @@ document.addEventListener("visibilitychange", () => {
 if (SETUP) {
   // 首跑：tabs 藏掉（无处可切），但状态卡保留——setup.go 的 Snapshot
   // 「首次配置」引导文案是用户唯一看得见的说明（P2 审查：整页藏掉让
-  // 状态缝变死接线）。设置区只收账号/密码/门户。
+  // 状态缝变死接线）。设置区只收账号/密码/门户；网络/免认证/高级藏掉，
+  // 运行期卡片（动作/诊断/流量/日志）也不暴露未接线端点。
   document.getElementById("tabs").hidden = true;
   document.getElementById("actions-card").hidden = true;
   document.getElementById("diag-card").hidden = true;
+  document.getElementById("flux-card").hidden = true;
   document.getElementById("log-card").hidden = true;
   document.querySelector("#f-account").closest("label").hidden = true;
   document.getElementById("switch").closest(".actions").hidden = true;
-  document.getElementById("advanced").hidden = true; // 首跑只收账号与门户
+  document.getElementById("group-network").hidden = true;
+  document.getElementById("group-free").hidden = true;
+  document.getElementById("group-advanced").hidden = true;
   document.getElementById("save").textContent = "保存并完成配置";
   // 首跑布局：状态卡（引导文案）+ 设置卡同屏——两个视图层都显示。
   VIEWS.status.panel.hidden = false;
   VIEWS.settings.panel.hidden = false;
   currentView = "settings";
   loadConfig();
+  refresh(); // 拉一次 /state，状态卡才能从「正在读取…」变成「首次配置」
 } else {
   showView("status");
 }

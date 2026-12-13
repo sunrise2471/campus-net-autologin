@@ -357,7 +357,7 @@ class KeeperService : Service() {
 
     private fun startAsForeground() {
         val n = Notification.Builder(this, CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.stat_notify_sync)
+            .setSmallIcon(R.drawable.ic_stat_shield)
             .setContentTitle(getString(R.string.notif_title))
             .setContentText("正在测量（30s 探针）")
             .setOngoing(true)
@@ -371,7 +371,7 @@ class KeeperService : Service() {
 
     private fun notify(line: String) {
         val n = Notification.Builder(this, CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.stat_notify_sync)
+            .setSmallIcon(R.drawable.ic_stat_shield)
             .setContentTitle(getString(R.string.notif_title))
             .setContentText(line)
             .setOngoing(true)
@@ -382,7 +382,7 @@ class KeeperService : Service() {
     /** 一次性流量提醒：独立通知 ID、非 ongoing，不覆盖常驻前台服务通知。 */
     private fun notifyFlux(title: String, body: String) {
         val n = Notification.Builder(this, CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.stat_notify_sync)
+            .setSmallIcon(R.drawable.ic_stat_shield)
             .setContentTitle(title)
             .setContentText(body)
             .setOngoing(false)

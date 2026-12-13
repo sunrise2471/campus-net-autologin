@@ -32,6 +32,10 @@ type Snapshot struct {
 	MenuLine string `json:"menu_line,omitempty"`
 	V6State  string `json:"v6_state,omitempty"`
 	V6Label  string `json:"v6_label,omitempty"`
+	// KernelVersion 内核版本（唯一出处在 internal/buildinfo）。面板 meta 行
+	// 显示「内核 X」，用户一眼能核对电脑/手机跑的是不是同一版内核。
+	// omitempty：旧内核没有该键，旧客户端读到的 JSON 形状不变。
+	KernelVersion string `json:"kernel_version,omitempty"`
 	// 物理源读数（面板 IPv4/IPv6 行显示实际绑定源——TUN/代理环境下
 	// 「从哪张网卡出去」是独有信息，不与状态大卡重复）。装配层填，空=未知。
 	V4Src string `json:"v4_src,omitempty"`

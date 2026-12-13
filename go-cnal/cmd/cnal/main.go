@@ -41,6 +41,10 @@ func dispatch(args []string) int {
 		return runDetectCmd(args[1:])
 	case "compat":
 		return runCompatCmd(args[1:])
+	case "export":
+		return runExportCmd(args[1:])
+	case "import":
+		return runImportCmd(args[1:])
 	case "status", "--status": // 只读查运行中守护的状态
 		return runStatusCmd(args[1:])
 	default:
@@ -53,8 +57,10 @@ func usage() {
 	fmt.Fprintln(os.Stderr, "用法:\n"+
 		"  cnal status [--runtime <api.json>]\n"+
 		"  cnal rebind --config <ini>\n"+
-		"  cnal detect [--config <ini>] [--write] [--campus-dns <ip>] [--bind-ip <ip>]\n"+
-		"  cnal compat \"<响应样本>\" | cnal compat --detect --file <登录页样本>")
+		"  cnal detect [--config <ini>] [--write|--fingerprint] [--campus-dns <ip>] [--bind-ip <ip>]\n"+
+		"  cnal compat \"<响应样本>\" | cnal compat --detect --file <登录页样本>\n"+
+		"  cnal export --config <ini> [--out <path>] [--force]\n"+
+		"  cnal import --config <ini> --from <path> [--dry-run]")
 }
 
 func runRebindCmd(args []string) int {
