@@ -1,0 +1,21 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go-cnal/go.mod
+          cache-dependency-path: go-cnal/go.sum
+      - name: vet
+        working-directory: go-cnal
+        run: go vet ./...
+      - name: test
+        working-directory: go-cnal
+        run: go test ./...
