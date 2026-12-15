@@ -21,3 +21,9 @@ build/
 
 # 验证截图（含本机内网 IP，不入库）
 shot_*.png
+memory/log.jsonl
+memory/denied.json
+.claimrail/shots/
+.claimrail/storage.json
+.claimrail/last-delivery.json
+.claimrail/violations.jsonl

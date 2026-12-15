@@ -21,3 +21,12 @@
 - 有线口认证机制与双通道守护升级方案（2026-11-20 实测）：`docs/superpowers/specs/2026-11-20-wired-port-auth-and-dual-channel-guard.md`
 - 异校实测报告模板：`.github/ISSUE_TEMPLATE/compat_report.md`
 - 用户文档（中文权威）：`README.md`
+
+<!-- claimrail:begin -->
+## claimrail
+
+先跑 `claimrail skill` 读协议（它从安装包自身打印，不依赖本仓库的 node_modules）。
+关键决策（高代价/不可逆/用户可见）用 `claimrail card <卡片.json>` 做单页复核；
+普通重构/bugfix/测试不加载；设计批次/发布前收口才用 `.claimrail/decisions.json` 跑 `claimrail check`。
+命令不存在时：到 claimrail 源码目录 npm link，或用 node 直接跑它的 src/cli.mjs。
+<!-- claimrail:end -->
