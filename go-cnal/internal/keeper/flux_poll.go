@@ -14,6 +14,14 @@ const (
 	defaultFluxCriticalAt   = 90.0
 )
 
+// fluxSnapshot 带代次的 flux 快照交接槽元素。gen 与 Daemon.fluxGen 对齐：
+// 作废（InvalidateFlux）递增代次后，作废前在途的旧快照即使落盘也被消费处丢弃，
+// 杜绝「切账号前的 /flux 结果在作废后变成新账号读数」（OCR 审查 P0）。
+type fluxSnapshot struct {
+	gen  uint64
+	data map[string]string
+}
+
 // SetFluxPollInterval 覆盖流量轮询间隔（ini flux_poll_interval_sec；<=0 保持默认）。
 // 只在 Tick 启动前调用。
 func (d *Daemon) SetFluxPollInterval(v time.Duration) {
@@ -63,7 +71,10 @@ func (d *Daemon) updateFluxView(data map[string]string, now time.Time) {
 // InvalidateFlux 作废流量视图缓存（切账号后调用：旧账号的读数不得显示在
 // 新账号名下——2026-11-20 用户报告「今日流量与流量明细不一致」的根因）。
 // 跨 goroutine 安全：只置原子标志，清空动作在 Tick 的 pollFlux 里做。
-func (d *Daemon) InvalidateFlux() { d.fluxReset.Store(true) }
+func (d *Daemon) InvalidateFlux() {
+	d.fluxGen.Add(1) // 旧代次快照消费时一律丢弃
+	d.fluxReset.Store(true)
+}
 
 // StoreFluxView 外部实时读数回写（API /flux 快照查询后同步守护缓存——
 // 2026-11-21 用户报告「流量明细与今日流量数值不一致」：明细是每次点击的
@@ -79,7 +90,7 @@ func (d *Daemon) StoreFluxView(data map[string]string) {
 	if len(data) == 0 {
 		return
 	}
-	d.fluxPending.Store(&data)
+	d.fluxPending.Store(&fluxSnapshot{gen: d.fluxGen.Load(), data: data})
 }
 
 // pollFlux 低频查流量供面板常驻显示。与会话探针共用读数：本轮若已有 flux
@@ -95,15 +106,20 @@ func (d *Daemon) pollFlux() {
 	if d.fluxReset.Swap(false) {
 		d.fluxPending.Store(nil)
 		d.fluxAt = time.Time{}
-		d.fluxQueriedAt = time.Time{}
+		// 不清 fluxQueriedAt：本拍若已由会话探针查过 flux，该标记在下方
+		// 复用检查处直接拦下，避免同拍二次 fetch（OCR 审查缺陷）。
 		d.mu.Lock()
 		d.fluxView = FluxUsageView{}
 		d.mu.Unlock()
 	}
 	// API goroutine 挂进来的实时快照（StoreFluxView）：在 Tick 单写者侧
 	// 落账——「今日流量」跟上「流量明细」的同一读数，且推进节流不重查。
-	if pending := d.fluxPending.Swap(nil); pending != nil {
-		d.updateFluxView(*pending, now)
+	// 代次校验：作废后才落盘的旧快照丢弃，不污染新账号读数（OCR 审查 P0）。
+	if snap := d.fluxPending.Swap(nil); snap != nil {
+		if snap.gen != d.fluxGen.Load() {
+			return // 作废前的在途旧快照，丢弃
+		}
+		d.updateFluxView(snap.data, now)
 		return
 	}
 	if d.fluxQueriedAt.Equal(now) {

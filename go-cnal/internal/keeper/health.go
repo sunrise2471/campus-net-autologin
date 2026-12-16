@@ -1,7 +1,5 @@
 package keeper
 
-import "strings"
-
 // 双读数（2026-11-18 产品拍板）：状态必须同时回答两件事——
 //   - 认证读数：绑物理栈问门户，这条校园出口的会话是什么状态；
 //   - 用户路径读数：系统栈问公网锚点，浏览器实际走的那条路通不通。
@@ -44,7 +42,7 @@ const (
 // Health 读双读数快照。状态/详情/用户路径加锁读；egress 缝自己加锁。
 func (d *Daemon) Health() HealthView {
 	d.mu.RLock()
-	state, detail, path := d.State, d.Detail, d.userPath
+	state, _, path := d.State, d.Detail, d.userPath
 	d.mu.RUnlock()
 
 	eg := d.egress()
@@ -106,7 +104,8 @@ func (d *Daemon) Health() HealthView {
 		h.Auth = AuthOffline
 		h.Action = ActionCooldown
 		h.Reason = "portal_rejected"
-		if strings.Contains(detail, "本地节流") || strings.Contains(detail, "节流中（防风暴）") {
+		if d.localThrottle.Load() {
+			// 本地 30s 节流闸：不与门户拒绝混同，避免用户误当密码问题。
 			h.Auth = AuthUnknown
 			h.Reason = "local_throttle"
 		} else if d.AccountFrozen() {

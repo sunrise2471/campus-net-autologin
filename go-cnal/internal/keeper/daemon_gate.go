@@ -18,8 +18,10 @@ func (d *Daemon) loginGateClosed(now time.Time) bool {
 		return true
 	}
 	if d.lastLogin.Add(loginMinInterval).After(now) {
+		d.localThrottle.Store(true) // 结构化标记，health.go 不再反推 detail 文本
 		d.setState(StateRejected, "自动登录已暂停（本地节流，30 秒后重试）")
 		return true
 	}
+	d.localThrottle.Store(false)
 	return false
 }

@@ -345,3 +345,12 @@ func TestAccountMismatchReasonOutranksFakeOnline(t *testing.T) {
 		t.Errorf("account_mismatch 应优先于 fake_online，实际 %q", h.Reason)
 	}
 }
+
+func TestOwnerTrimSpaceMismatch(t *testing.T) {
+	d := NewDaemon("")
+	d.ConfiguredAccount = func() string { return "user3" }
+	d.observeSession(d.Now(), SessionState{Alive: true, Owner: " user3 "})
+	if d.OnlineUser() != "user3" {
+		t.Fatalf("owner 未 trim：期望 user3，得 %q", d.OnlineUser())
+	}
+}

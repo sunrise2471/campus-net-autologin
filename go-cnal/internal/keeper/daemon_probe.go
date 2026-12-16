@@ -26,15 +26,15 @@ func (d *Daemon) probeSession() {
 		return
 	}
 	now := d.Now()
+	// 源变化/切账号后的立即核实请求：先消费再判断，避免在 flux 熔断窗口内
+	// 泄漏到窗口结束后才无节流地执行（OCR 审查缺陷）。
+	force := d.sessNow.Swap(false)
 	// SESSION_FALSE 熔断只停 flux 回落（假判死的信号源），不得连坐 SessionAlive
 	// （2026-11-21 实测复盘：熔断把 IP 级真值一并停了 1 小时，会话真死无人报，
 	// 假绿窗口从此打开——免认证窗口结束 3.5h 假在线的成因链一环）。
 	if d.SessionAlive == nil && now.Before(d.fluxOffUntil) {
 		return
 	}
-	// 源变化/切账号后的立即核实请求：作废 60s 节流（旧源的账号读数不能继续
-	// 冒充新源的会话真值，2026-12-09 残留会话事故）。
-	force := d.sessNow.Swap(false)
 	if !force && !d.sessAt.IsZero() && now.Sub(d.sessAt) < sessionProbeInterval {
 		return // 60s 节流（同 l2At/v6At）：会话真值不是心跳
 	}
@@ -123,8 +123,9 @@ func (d *Daemon) observeSession(now time.Time, st SessionState) {
 		d.mu.Unlock()
 		return
 	}
-	d.onlineUser = st.Owner
-	mismatch := want != "" && st.Owner != "" && st.Owner != want
+	owner := strings.TrimSpace(st.Owner)
+	d.onlineUser = owner
+	mismatch := want != "" && owner != "" && owner != want
 	if !mismatch {
 		d.acctMismatch = false
 		d.mismatchNextAt = time.Time{}

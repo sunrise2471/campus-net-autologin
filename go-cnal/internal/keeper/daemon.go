@@ -106,6 +106,8 @@ type Daemon struct {
 	autoReconnect atomic.Bool
 	// autoAccountCorrect 「错账号自动纠正」开关（2026-12-10 事故）：默认关。
 	autoAccountCorrect atomic.Bool
+	// localThrottle 本地节流结构化标记，替代 health.go 对 detail 文本的反推。
+	localThrottle atomic.Bool
 	// multiChannel 通道级自愈开关（2026-11-20 双通道 M2）：默认**关**
 	// （沿用 11-19「旁路只观察不登录」的保守纪律）。开启后通道登录与主链路
 	// 共用账号级预算（见 channel_login.go）。
@@ -201,12 +203,11 @@ type Daemon struct {
 	fluxQueriedAt    time.Time // 本轮任意来源拿到 flux 数据的时刻（复用，避免一拍两查）
 	fluxView         FluxUsageView
 	fluxWarner       *fluxWarner
-	// fluxReset 作废流量视图的跨 goroutine 请求（切账号后旧读数不得续显）。
-	// fluxPending 外部实时快照交接槽（StoreFluxView 挂入，pollFlux 落账）。
-	// 两者都只把跨 goroutine 动作收进原子结构，清空/落账全在 Tick 做——
-	// fluxAt/fluxQueriedAt 始终只有 Tick 一个写者（P0-1：裸写可崩）。
+	// fluxReset/fluxPending 跨 goroutine 交接：原子挂入，清空/落账全在 Tick（P0-1）。
 	fluxReset   atomic.Bool
-	fluxPending atomic.Pointer[map[string]string]
+	fluxPending atomic.Pointer[fluxSnapshot]
+	// fluxGen 流量读数代次：作废递增，迟到旧快照带旧代次，消费时丢弃（OCR P0）。
+	fluxGen atomic.Uint64
 
 	sessMiss   int
 	freeStreak int
