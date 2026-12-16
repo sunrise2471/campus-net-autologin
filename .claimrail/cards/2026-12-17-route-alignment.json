@@ -1,0 +1,75 @@
+{
+  "schema": 1,
+  "task_class": "api-design",
+  "forks": [
+    {
+      "fork": "用户路径转红时的源对齐策略",
+      "options": [
+        {
+          "label": "立即源审计",
+          "target": {
+            "file": "go-cnal/internal/keeper/daemon.go"
+          }
+        },
+        {
+          "label": "只告警不自动对齐",
+          "target": {
+            "file": "go-cnal/internal/keeper/health.go"
+          }
+        },
+        {
+          "label": "改选源算法本身",
+          "target": {
+            "file": "go-cnal/internal/netstack/discover.go"
+          }
+        }
+      ],
+      "picked": "立即源审计",
+      "evidence": {
+        "kind": "memory",
+        "ref": "log#4",
+        "asserts": [
+          "检测并自动对齐",
+          "只告警不够"
+        ]
+      },
+      "target": {
+        "file": "go-cnal/internal/keeper/daemon.go"
+      },
+      "cost_if_wrong": "high",
+      "verified": true
+    },
+    {
+      "fork": "strict 绑定在门户探测上的适用范围",
+      "options": [
+        {
+          "label": "探测无凭据时回退系统栈",
+          "target": {
+            "file": "go-cnal/internal/app/portalroute.go"
+          }
+        },
+        {
+          "label": "探测也遵守 strict fail-closed",
+          "target": {
+            "file": "go-cnal/internal/app/portalroute.go"
+          }
+        }
+      ],
+      "picked": "探测无凭据时回退系统栈",
+      "evidence": {
+        "kind": "memory",
+        "ref": "log#5",
+        "asserts": [
+          "探测不携带凭据",
+          "回退系统栈",
+          "strict"
+        ]
+      },
+      "target": {
+        "file": "go-cnal/internal/app/portalroute.go"
+      },
+      "cost_if_wrong": "high",
+      "verified": true
+    }
+  ]
+}
