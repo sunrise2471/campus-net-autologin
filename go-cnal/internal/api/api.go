@@ -76,6 +76,9 @@ type Snapshot struct {
 	// Capabilities 能力模型（2026-12-16）：学校特有功能的支持状态，UI 据此
 	// 自动隐藏不支持项、内核停掉相关请求。空 = 旧内核/未声明，旧客户端零影响。
 	Capabilities keeper.Capabilities `json:"capabilities,omitempty"`
+	// Diagnosis 五层诊断（2026-12-16 双核心）：链路/本机/认证/出口/服务，
+	// 每层 正常/异常/未知/不适用 + 证据 + 下一步。空 = 旧内核，旧客户端零影响。
+	Diagnosis keeper.Diagnosis `json:"diagnosis,omitempty"`
 	// LastAction/LastActionAt 最近一次守护动作（2026-11-21 决议 C）：面板
 	// 状态卡显示「N 分钟前·自动登录」——断网排查时用户第一眼知道守护
 	// 动没动过。kind 空 = 进程内还没动作过（旧客户端零影响）。注意

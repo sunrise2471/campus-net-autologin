@@ -28,6 +28,8 @@ func newAPI(cfg *daemonConfig, p *plumbing, d *keeper.Daemon) *api.Server {
 		}
 		return data, err
 	}
+	// 服务层探针：公共锚点 + 用户可选目标，构造一次供快照复用。
+	sp := keeper.NewServiceProbe(cfg.ServiceTargets)
 	a.Snapshot = func() api.Snapshot {
 		state, detail, v6State, sessionDead, freeMode := d.View()
 		h := d.Health()
@@ -100,6 +102,8 @@ func newAPI(cfg *daemonConfig, p *plumbing, d *keeper.Daemon) *api.Server {
 		}
 		// 能力模型：学校特有功能的支持状态，UI 据此自动隐藏/停请求。
 		snap.Capabilities = CapabilitiesFor(cfg)
+		// 五层诊断：服务层探针注入装配层构造的探针。
+		snap.Diagnosis = d.Diagnosis(sp.Probe)
 		return snap
 	}
 	a.Login = func() error { _, err := p.action.Do(); return err } // 手动：越过自动闸（Python manual=True 同语义）
