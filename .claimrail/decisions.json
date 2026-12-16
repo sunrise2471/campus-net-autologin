@@ -1,6 +1,7 @@
 {
   "schema": 1,
   "task_class": "api-design",
+  "no_fork_reason": "2026-12-16 双核心改造的设计分叉已由卡片 .claimrail/cards/2026-12-16-dual-core-home.json 申报并复核通过；本轮后续改动（README/DESIGN/config 口径、v2.5.0-go 版本号、release notes、AAR 重编、签名 APK）均为执行 ADR-0002 已定决策，无新分叉。",
   "forks": [
     {
       "fork": "Windows 绕过 TUN 的实现层",
