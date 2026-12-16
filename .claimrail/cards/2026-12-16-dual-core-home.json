@@ -1,0 +1,58 @@
+{
+  "schema": 1,
+  "task_class": "ui-new",
+  "forks": [
+    {
+      "fork": "产品核心定位：自动恢复与分层诊断如何排布",
+      "options": [
+        { "label": "双核心并列", "target": { "file": "go-cnal/cmd/cnalw/panel.html" } },
+        { "label": "诊断优先", "target": { "file": "go-cnal/cmd/cnalw/panel.html" } },
+        { "label": "守护优先", "target": { "file": "go-cnal/cmd/cnalw/panel.html" } },
+        { "label": "只改叙事不改结构", "target": { "file": "README.md" } }
+      ],
+      "picked": "双核心并列",
+      "evidence": {
+        "kind": "repo",
+        "ref": "go-cnal/docs/adr/0002-dual-core-diagnosis.md:3",
+        "asserts": ["双核心", "分层诊断", "自动恢复"]
+      },
+      "target": { "file": "go-cnal/cmd/cnalw/panel.html" },
+      "cost_if_wrong": "high",
+      "verified": true
+    },
+    {
+      "fork": "首页信息架构：双核心与工具卡如何排布",
+      "options": [
+        { "label": "上下分层式", "target": { "file": "go-cnal/cmd/cnalw/panel.html" } },
+        { "label": "四宫格仪表盘", "target": { "file": "go-cnal/cmd/cnalw/panel.html" } },
+        { "label": "单列顺序式", "target": { "file": "go-cnal/cmd/cnalw/panel.html" } }
+      ],
+      "picked": "上下分层式",
+      "evidence": {
+        "kind": "repo",
+        "ref": "go-cnal/docs/adr/0002-dual-core-diagnosis.md:7",
+        "asserts": ["上下分层式", "工具卡", "守护状态卡"]
+      },
+      "target": { "file": "go-cnal/cmd/cnalw/panel.html" },
+      "cost_if_wrong": "high",
+      "verified": true
+    },
+    {
+      "fork": "跨校落地边界：诊断与登录的通用性如何划界",
+      "options": [
+        { "label": "诊断跨校+登录限族", "target": { "file": "README.md" } },
+        { "label": "登录也要跨协议", "target": { "file": "go-cnal/internal/protocol" } },
+        { "label": "不跨校只做本校", "target": { "file": "README.md" } }
+      ],
+      "picked": "诊断跨校+登录限族",
+      "evidence": {
+        "kind": "repo",
+        "ref": "go-cnal/docs/adr/0002-dual-core-diagnosis.md:9",
+        "asserts": ["诊断跨校", "ac_portal 朴素族", "不承诺跨协议族"]
+      },
+      "target": { "file": "README.md" },
+      "cost_if_wrong": "high",
+      "verified": true
+    }
+  ]
+}

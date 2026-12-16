@@ -21,6 +21,7 @@
   </nav>
 
   <div id="view-status" role="tabpanel" aria-labelledby="tab-status">
+  <div class="home-core">
   <section class="card hero">
     <div class="state-row">
       <div class="state-badge"><svg class="state-icon" viewBox="0 0 32 32" aria-hidden="true"><g id="glyph"></g></svg></div>
@@ -34,12 +35,38 @@
     <div class="hero-foot">
       <div class="meta" id="meta"></div>
       <div class="actions" id="actions-card">
-        <button id="acct-shortcut">切账号</button>
         <button class="primary" id="login">立即检测重连</button>
       </div>
     </div>
   </section>
 
+  <section class="card" id="diag-card">
+    <div class="card-head">
+      <h2 class="card-title">网络诊断</h2>
+      <button id="log-btn" class="text-btn">查看日志</button>
+    </div>
+    <dl class="kv-list" id="layers">
+      <div class="kv"><dt>链路</dt><dd id="layer-link">—</dd></div>
+      <div class="kv"><dt>本机</dt><dd id="layer-local">—</dd></div>
+      <div class="kv"><dt>认证</dt><dd id="layer-auth">—</dd></div>
+      <div class="kv"><dt>出口</dt><dd id="layer-egress">—</dd></div>
+      <div class="kv"><dt>服务</dt><dd id="layer-service">—</dd></div>
+    </dl>
+    <details class="diag-more">
+      <summary>详细诊断</summary>
+      <dl class="kv-list">
+        <div class="kv kv-wide"><dt>IPv4 源</dt><dd id="v4">—</dd></div>
+        <div class="kv"><dt>IPv6 源</dt><dd><span id="v6">—</span><button id="rebind-btn" class="text-btn" hidden>补绑</button></dd></div>
+        <div class="kv"><dt>通道</dt><dd id="channels">—</dd></div>
+        <div class="kv kv-wide"><dt>门户路径</dt><dd id="route">—</dd></div>
+        <div class="kv"><dt>会话探针</dt><dd id="sess">—</dd></div>
+        <div class="kv"><dt>免会话检测</dt><dd id="free">—</dd></div>
+      </dl>
+    </details>
+  </section>
+  </div>
+
+  <div class="home-tools">
   <section class="card" id="flux-card">
     <div class="card-head">
       <h2 class="card-title">今日流量</h2>
@@ -59,25 +86,19 @@
     </div>
   </section>
 
-  <section class="card" id="diag-card">
+  <section class="card" id="account-card">
     <div class="card-head">
-      <h2 class="card-title">网络</h2>
-      <button id="log-btn" class="text-btn">查看日志</button>
+      <h2 class="card-title">账号</h2>
     </div>
     <dl class="kv-list">
-      <div class="kv"><dt>IPv4 源</dt><dd id="v4">—</dd></div>
-      <div class="kv"><dt>IPv6 源</dt><dd><span id="v6">—</span><button id="rebind-btn" class="text-btn" hidden>补绑</button></dd></div>
-      <div class="kv"><dt>通道</dt><dd id="channels">—</dd></div>
+      <div class="kv"><dt>当前账号</dt><dd id="acct-current">—</dd></div>
+      <div class="kv"><dt>在线账号</dt><dd id="acct-online">—</dd></div>
     </dl>
-    <details class="diag-more">
-      <summary>详细诊断</summary>
-      <dl class="kv-list">
-        <div class="kv kv-wide"><dt>门户路径</dt><dd id="route">—</dd></div>
-        <div class="kv"><dt>会话探针</dt><dd id="sess">—</dd></div>
-        <div class="kv"><dt>免会话检测</dt><dd id="free">—</dd></div>
-      </dl>
-    </details>
+    <div class="actions">
+      <button id="acct-shortcut">切账号</button>
+    </div>
   </section>
+  </div>
 
   <section class="card" id="log-card" hidden>
     <div class="log-head">

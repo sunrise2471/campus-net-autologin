@@ -21,6 +21,13 @@
     border-radius: 12px; padding: 16px; margin-bottom: 12px;
   }
   .card:last-child { margin-bottom: 0; }
+  /* 首页上下分层（2026-12-16 双核心）：上半部守护+诊断，下半部流量+账号。
+     卡片间用 grid gap 统一，内部卡片去掉外边距避免与 gap 叠加。 */
+  .home-core { display: grid; grid-template-columns: 1fr; gap: 12px; }
+  .home-tools { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  .home-core .card, .home-tools .card { margin-bottom: 0; min-width: 0; }
+  .home-tools .card { padding: 14px; }
+  .home-tools .card-title { margin-bottom: 6px; }
   .card-title { font-size: 12px; font-weight: 600; color: var(--text-2); margin-bottom: 8px; }
   .card-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
   .card-head .card-title { margin-bottom: 0; }
@@ -89,6 +96,8 @@
   }
   /* 诊断读数：标签/值一列对齐；长文本（通道、门户路径）独占整行左对齐。 */
   .kv { display: flex; justify-content: space-between; gap: 16px; padding: 8px 0; border-top: 1px solid var(--hairline); }
+  /* 五层诊断卡：单屏优先，五行读数内边距收紧（420×760 窗口）。 */
+  #layers .kv { padding: 4px 0; }
   .kv:first-child { border-top: 0; padding-top: 0; }
   .kv dt { color: var(--text-2); flex: 0 0 auto; font-size: 13px; }
   .kv dd { font-size: 13px; text-align: right; min-width: 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }

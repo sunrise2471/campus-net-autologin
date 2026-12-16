@@ -29,6 +29,13 @@
     border-radius: 12px; padding: 16px; margin-bottom: 12px;
   }
   .card:last-child { margin-bottom: 0; }
+  /* 首页上下分层（2026-12-16 双核心）：上半部守护+诊断，下半部流量+账号。
+     卡片间用 grid gap 统一，内部卡片去掉外边距避免与 gap 叠加。 */
+  .home-core { display: grid; grid-template-columns: 1fr; gap: 12px; }
+  .home-tools { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  .home-core .card, .home-tools .card { margin-bottom: 0; min-width: 0; }
+  .home-tools .card { padding: 14px; }
+  .home-tools .card-title { margin-bottom: 6px; }
   .card-title { font-size: 12px; font-weight: 600; color: var(--text-2); margin-bottom: 8px; }
   .card-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
   .card-head .card-title { margin-bottom: 0; }
@@ -97,6 +104,8 @@
   }
   /* 诊断读数：标签/值一列对齐；长文本（通道、门户路径）独占整行左对齐。 */
   .kv { display: flex; justify-content: space-between; gap: 16px; padding: 8px 0; border-top: 1px solid var(--hairline); }
+  /* 五层诊断卡：单屏优先，五行读数内边距收紧（420×760 窗口）。 */
+  #layers .kv { padding: 4px 0; }
   .kv:first-child { border-top: 0; padding-top: 0; }
   .kv dt { color: var(--text-2); flex: 0 0 auto; font-size: 13px; }
   .kv dd { font-size: 13px; text-align: right; min-width: 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
@@ -176,6 +185,7 @@
   </nav>
 
   <div id="view-status" role="tabpanel" aria-labelledby="tab-status">
+  <div class="home-core">
   <section class="card hero">
     <div class="state-row">
       <div class="state-badge"><svg class="state-icon" viewBox="0 0 32 32" aria-hidden="true"><g id="glyph"></g></svg></div>
@@ -189,12 +199,38 @@
     <div class="hero-foot">
       <div class="meta" id="meta"></div>
       <div class="actions" id="actions-card">
-        <button id="acct-shortcut">切账号</button>
         <button class="primary" id="login">立即检测重连</button>
       </div>
     </div>
   </section>
 
+  <section class="card" id="diag-card">
+    <div class="card-head">
+      <h2 class="card-title">网络诊断</h2>
+      <button id="log-btn" class="text-btn">查看日志</button>
+    </div>
+    <dl class="kv-list" id="layers">
+      <div class="kv"><dt>链路</dt><dd id="layer-link">—</dd></div>
+      <div class="kv"><dt>本机</dt><dd id="layer-local">—</dd></div>
+      <div class="kv"><dt>认证</dt><dd id="layer-auth">—</dd></div>
+      <div class="kv"><dt>出口</dt><dd id="layer-egress">—</dd></div>
+      <div class="kv"><dt>服务</dt><dd id="layer-service">—</dd></div>
+    </dl>
+    <details class="diag-more">
+      <summary>详细诊断</summary>
+      <dl class="kv-list">
+        <div class="kv kv-wide"><dt>IPv4 源</dt><dd id="v4">—</dd></div>
+        <div class="kv"><dt>IPv6 源</dt><dd><span id="v6">—</span><button id="rebind-btn" class="text-btn" hidden>补绑</button></dd></div>
+        <div class="kv"><dt>通道</dt><dd id="channels">—</dd></div>
+        <div class="kv kv-wide"><dt>门户路径</dt><dd id="route">—</dd></div>
+        <div class="kv"><dt>会话探针</dt><dd id="sess">—</dd></div>
+        <div class="kv"><dt>免会话检测</dt><dd id="free">—</dd></div>
+      </dl>
+    </details>
+  </section>
+  </div>
+
+  <div class="home-tools">
   <section class="card" id="flux-card">
     <div class="card-head">
       <h2 class="card-title">今日流量</h2>
@@ -214,25 +250,19 @@
     </div>
   </section>
 
-  <section class="card" id="diag-card">
+  <section class="card" id="account-card">
     <div class="card-head">
-      <h2 class="card-title">网络</h2>
-      <button id="log-btn" class="text-btn">查看日志</button>
+      <h2 class="card-title">账号</h2>
     </div>
     <dl class="kv-list">
-      <div class="kv"><dt>IPv4 源</dt><dd id="v4">—</dd></div>
-      <div class="kv"><dt>IPv6 源</dt><dd><span id="v6">—</span><button id="rebind-btn" class="text-btn" hidden>补绑</button></dd></div>
-      <div class="kv"><dt>通道</dt><dd id="channels">—</dd></div>
+      <div class="kv"><dt>当前账号</dt><dd id="acct-current">—</dd></div>
+      <div class="kv"><dt>在线账号</dt><dd id="acct-online">—</dd></div>
     </dl>
-    <details class="diag-more">
-      <summary>详细诊断</summary>
-      <dl class="kv-list">
-        <div class="kv kv-wide"><dt>门户路径</dt><dd id="route">—</dd></div>
-        <div class="kv"><dt>会话探针</dt><dd id="sess">—</dd></div>
-        <div class="kv"><dt>免会话检测</dt><dd id="free">—</dd></div>
-      </dl>
-    </details>
+    <div class="actions">
+      <button id="acct-shortcut">切账号</button>
+    </div>
   </section>
+  </div>
 
   <section class="card" id="log-card" hidden>
     <div class="log-head">
@@ -395,6 +425,8 @@ async function refresh() {
     // 只有门户明确观察「未在线」时才给补绑动作——其余态显示它等于无意义按钮。
     document.getElementById("rebind-btn").hidden = s.v6_state !== "offline";
     renderFlux(s.flux);
+    renderDiagnosis(s);
+    document.getElementById("acct-online").textContent = s.online_user || "未知";
     const t = new Date();
     let meta = "更新于 " + t.toLocaleTimeString("zh-CN", { hour12: false });
     // 内核版本（唯一出处 internal/buildinfo）：双端排查版本错配时，
@@ -407,7 +439,8 @@ async function refresh() {
     document.getElementById("detail").textContent = "回路 API 不可达（" + e.message + "）";
     document.getElementById("readings").textContent = "";
     document.getElementById("last-action").textContent = "";
-    for (const id of ["v4", "v6", "channels", "route", "sess", "free"]) {
+    for (const id of ["v4", "v6", "channels", "route", "sess", "free",
+      "layer-link", "layer-local", "layer-auth", "layer-egress", "layer-service"]) {
       document.getElementById(id).textContent = "—";
     }
     document.getElementById("rebind-btn").hidden = true;
@@ -451,6 +484,23 @@ function renderReadings(s) {
   if (path) parts.push(path);
   if (s.reason_label) parts.push(s.reason_label);
   el.textContent = parts.join("｜");
+}
+
+// 五层诊断（2026-12-16 双核心）：链路/本机/认证/出口/服务，每层状态 + 证据 + 下一步。
+// 状态词取契约值映射，不自造；无 diagnosis 数据（旧内核）时整卡留空，不编造。
+const LAYER_LABEL = { link: "链路", local: "本机", auth: "认证", egress: "出口", service: "服务" };
+const LAYER_STATUS = { ok: "正常", abnormal: "异常", unknown: "未知", "n/a": "不适用" };
+function renderDiagnosis(s) {
+  const dg = s.diagnosis;
+  if (!dg || !Array.isArray(dg.layers)) return;
+  for (const l of dg.layers) {
+    const el = document.getElementById("layer-" + l.id);
+    if (!el) continue;
+    const parts = [LAYER_STATUS[l.status] || "未知"];
+    if (l.evidence) parts.push(l.evidence);
+    if (l.action) parts.push("→ " + l.action);
+    el.textContent = parts.join("｜");
+  }
 }
 
 // 守护动作时间线（2026-11-21 决议 C）：最近一次守护动作「N 分钟前·自动登录」。
@@ -759,7 +809,7 @@ function showView(name) {
     v.btn.tabIndex = key === name ? 0 : -1; // roving tabindex（tablist 键盘模式）
   }
   if (name === "settings" && !configLoaded) loadConfig();
-  if (name === "status") refresh();
+  if (name === "status") { refresh(); renderHomeAccount(); }
   syncPolling();
 }
 
@@ -936,6 +986,22 @@ document.getElementById("save").addEventListener("click", async (ev) => {
     b.textContent = "保存设置";
   }
 });
+
+// 首页账号卡（2026-12-16 双核心）：显示当前配置账号，供切账号入口。
+// 不预填 #f-account（设置页懒加载，避免破坏 release_verify 的「状态页不预加载」断言）。
+async function renderHomeAccount() {
+  const el = document.getElementById("acct-current");
+  if (!el) return;
+  try {
+    const r = await fetch("/accounts", { headers: H });
+    if (!r.ok) throw new Error(r.status);
+    const list = await r.json();
+    const cur = (Array.isArray(list) ? list : []).find(a => a.current);
+    el.textContent = cur ? cur.username : "未配置";
+  } catch (e) {
+    el.textContent = "未知";
+  }
+}
 
 </script>
 </body>

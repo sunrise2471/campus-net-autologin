@@ -137,7 +137,7 @@ function showView(name) {
     v.btn.tabIndex = key === name ? 0 : -1; // roving tabindex（tablist 键盘模式）
   }
   if (name === "settings" && !configLoaded) loadConfig();
-  if (name === "status") refresh();
+  if (name === "status") { refresh(); renderHomeAccount(); }
   syncPolling();
 }
 
@@ -314,3 +314,19 @@ document.getElementById("save").addEventListener("click", async (ev) => {
     b.textContent = "保存设置";
   }
 });
+
+// 首页账号卡（2026-12-16 双核心）：显示当前配置账号，供切账号入口。
+// 不预填 #f-account（设置页懒加载，避免破坏 release_verify 的「状态页不预加载」断言）。
+async function renderHomeAccount() {
+  const el = document.getElementById("acct-current");
+  if (!el) return;
+  try {
+    const r = await fetch("/accounts", { headers: H });
+    if (!r.ok) throw new Error(r.status);
+    const list = await r.json();
+    const cur = (Array.isArray(list) ? list : []).find(a => a.current);
+    el.textContent = cur ? cur.username : "未配置";
+  } catch (e) {
+    el.textContent = "未知";
+  }
+}

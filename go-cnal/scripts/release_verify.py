@@ -66,7 +66,7 @@ def main():
             hexc = "#%02x%02x%02x" % tuple(int(x) for x in re.findall(r"\d+", glyph)[:3])
             check("状态点颜色 = 回路 s.color", hexc == s.get("color"), f"glyph={hexc} api={s.get('color')}")
             check("状态图标有形状节点",
-                  pg.locator(".state-icon circle, .state-icon line").count() >= 1)
+                  pg.locator(".state-icon path, .state-icon circle, .state-icon line").count() >= 1)
             check("IPv4/IPv6 源显示真实绑定地址",
                   bool(pg.locator("#v4").text_content().strip()) and bool(pg.locator("#v6").text_content().strip()))
             rebind_visible = pg.evaluate("!document.getElementById('rebind-btn').hidden")

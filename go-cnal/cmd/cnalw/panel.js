@@ -67,6 +67,8 @@ async function refresh() {
     // 只有门户明确观察「未在线」时才给补绑动作——其余态显示它等于无意义按钮。
     document.getElementById("rebind-btn").hidden = s.v6_state !== "offline";
     renderFlux(s.flux);
+    renderDiagnosis(s);
+    document.getElementById("acct-online").textContent = s.online_user || "未知";
     const t = new Date();
     let meta = "更新于 " + t.toLocaleTimeString("zh-CN", { hour12: false });
     // 内核版本（唯一出处 internal/buildinfo）：双端排查版本错配时，
@@ -79,7 +81,8 @@ async function refresh() {
     document.getElementById("detail").textContent = "回路 API 不可达（" + e.message + "）";
     document.getElementById("readings").textContent = "";
     document.getElementById("last-action").textContent = "";
-    for (const id of ["v4", "v6", "channels", "route", "sess", "free"]) {
+    for (const id of ["v4", "v6", "channels", "route", "sess", "free",
+      "layer-link", "layer-local", "layer-auth", "layer-egress", "layer-service"]) {
       document.getElementById(id).textContent = "—";
     }
     document.getElementById("rebind-btn").hidden = true;
@@ -123,6 +126,23 @@ function renderReadings(s) {
   if (path) parts.push(path);
   if (s.reason_label) parts.push(s.reason_label);
   el.textContent = parts.join("｜");
+}
+
+// 五层诊断（2026-12-16 双核心）：链路/本机/认证/出口/服务，每层状态 + 证据 + 下一步。
+// 状态词取契约值映射，不自造；无 diagnosis 数据（旧内核）时整卡留空，不编造。
+const LAYER_LABEL = { link: "链路", local: "本机", auth: "认证", egress: "出口", service: "服务" };
+const LAYER_STATUS = { ok: "正常", abnormal: "异常", unknown: "未知", "n/a": "不适用" };
+function renderDiagnosis(s) {
+  const dg = s.diagnosis;
+  if (!dg || !Array.isArray(dg.layers)) return;
+  for (const l of dg.layers) {
+    const el = document.getElementById("layer-" + l.id);
+    if (!el) continue;
+    const parts = [LAYER_STATUS[l.status] || "未知"];
+    if (l.evidence) parts.push(l.evidence);
+    if (l.action) parts.push("→ " + l.action);
+    el.textContent = parts.join("｜");
+  }
 }
 
 // 守护动作时间线（2026-11-21 决议 C）：最近一次守护动作「N 分钟前·自动登录」。
