@@ -98,6 +98,8 @@ func newAPI(cfg *daemonConfig, p *plumbing, d *keeper.Daemon) *api.Server {
 		if v := d.FluxUsage(); v.HasPercent || v.Used != "" || len(v.Raw) > 0 {
 			snap.Flux = &v
 		}
+		// 能力模型：学校特有功能的支持状态，UI 据此自动隐藏/停请求。
+		snap.Capabilities = CapabilitiesFor(cfg)
 		return snap
 	}
 	a.Login = func() error { _, err := p.action.Do(); return err } // 手动：越过自动闸（Python manual=True 同语义）
@@ -336,4 +338,23 @@ func (c *accountCorrector) run(onlineUser string) {
 		c.p.logf("%s\n", event)
 	}
 	_ = AppendEvent(LogFilePath(), EventClock(), event)
+}
+
+// CapabilitiesFor 从守护配置装配能力模型：学校特有功能按配置声明支持状态。
+// 支持=配置已启用且所需事实齐备；不支持=配置未启用（UI 隐藏、内核停请求）。
+func CapabilitiesFor(cfg *daemonConfig) keeper.Capabilities {
+	var list []keeper.Capability
+	add := func(id keeper.CapabilityID, on bool) {
+		state := keeper.CapUnsupported
+		if on {
+			state = keeper.CapSupported
+		}
+		list = append(list, keeper.Capability{ID: id, State: state})
+	}
+	add(keeper.CapFlux, cfg.FluxPath != "")
+	add(keeper.CapFreeWindow, cfg.FreeWindows != "")
+	add(keeper.CapDualStack, cfg.DualStack && cfg.V6Peer != "")
+	add(keeper.CapMultiChannel, cfg.MultiChannel)
+	add(keeper.CapAccountSwitch, true) // 登录限族内始终提供
+	return keeper.Capabilities{List: list}
 }

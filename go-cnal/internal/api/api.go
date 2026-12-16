@@ -73,6 +73,9 @@ type Snapshot struct {
 	// Flux 流量用量只读视图（低频轮询缓存；面板刷 /state 顺带取，不再单独
 	// 打 /flux）。nil = 未接线/还没查过，omitempty 保证旧客户端零影响。
 	Flux *keeper.FluxUsageView `json:"flux,omitempty"`
+	// Capabilities 能力模型（2026-12-16）：学校特有功能的支持状态，UI 据此
+	// 自动隐藏不支持项、内核停掉相关请求。空 = 旧内核/未声明，旧客户端零影响。
+	Capabilities keeper.Capabilities `json:"capabilities,omitempty"`
 	// LastAction/LastActionAt 最近一次守护动作（2026-11-21 决议 C）：面板
 	// 状态卡显示「N 分钟前·自动登录」——断网排查时用户第一眼知道守护
 	// 动没动过。kind 空 = 进程内还没动作过（旧客户端零影响）。注意
