@@ -11,4 +11,4 @@ package buildinfo
 
 // Kernel 内核版本号（唯一出处）。发布脚本按它打 zip 名、面板与安卓按它
 // 显示「内核 X」——任何地方不得再手写版本字面量。
-const Kernel = "2.5.0-go"
+const Kernel = "2.5.1-go"
