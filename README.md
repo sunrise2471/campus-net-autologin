@@ -4,10 +4,11 @@
 [![release](https://img.shields.io/github/v/release/sunrise2471/campus-net-autologin)](https://github.com/sunrise2471/campus-net-autologin/releases)
 [![license](https://img.shields.io/github/license/sunrise2471/campus-net-autologin)](LICENSE)
 
-**ac_portal 系校园网自动掉线检测与自动重连守护（Windows 托盘常驻）**
+**校园网连接守护与分层诊断（双核心：自动恢复 + 分层诊断）**
 
-掉线后秒级自动补登录（典型 ≤4 秒；最坏 ≈ interval + (锚点数+1)×探测超时 + 登录超时，默认配置约 18 秒），全程无感，彻底告别"填好账号密码还要手动点一次登录"。
-默认不绑定学校（门户地址由向导探测或手填），ac_portal 系异校差异改 `config.ini` 即用，附离线兼容性自检工具。
+掉线后秒级自动补登录（典型 ≤4 秒；最坏 ≈ interval + (锚点数+1)×探测超时 + 登录超时，默认配置约 18 秒），全程无感；连上却上不了网时，五层诊断（链路/本机/认证/出口/服务）直接告诉你卡在哪一层、下一步做什么。
+**跨校边界**：诊断能力协议无关、任何学校可用；自动登录仅支持 ac_portal 朴素族（明文密码、无 auth_tag），异校差异改 `config.ini` 即用，附离线兼容性自检工具。
+**能力模型**：流量、免认证、双栈、多通道等学校特有功能按能力声明支持/不支持/未知——不支持时自动隐藏并停止相关请求，不把参考校计费机制当普遍假设。
 
 ## 本仓库结构
 
@@ -232,11 +233,12 @@ MIT
 ## English
 
 **campus-net-autologin** keeps you online on `ac_portal`-based campus networks
-(ac_portal-based portals). It probes every 3 seconds over
-the **physical network stack** (immune to Clash/TUN DNS hijacking),
-re-authenticates automatically within seconds after a drop, and observes
-egress DPI policy windows without interfering. Passwords live in the Windows
-Credential Manager. Tray app with autostart toggle.
+with two core capabilities: automatic recovery and five-layer diagnosis (link /
+local / auth / egress / service) that tells you exactly where "connected but no
+internet" breaks and what to do next. Diagnosis is protocol-agnostic; automatic
+login supports only plain ac_portal. School-specific features (flux quota, free
+windows, dual-stack, multi-channel) are capability-gated and hidden when the
+portal does not support them.
 
 ```bash
 # Extract the zip, then:

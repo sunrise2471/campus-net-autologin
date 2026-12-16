@@ -1,7 +1,6 @@
 # 面板无障碍验收：真 Chrome 375px+粗指针断言交互控件 min-height ≥44px，
 # 点主流程，error 即失败，截图落 docs/screenshots/。
-# 用法：python -I scripts\panel_a11y_verify.py（需本机 Chrome）
-# 面板页由 Go 侧 panelPage() 生成到 docs/screenshots/panel-a11y.html。
+# 用法：python -I scripts\panel_a11y_verify.py（需本机 Chrome）# 面板页由 Go 侧 panelPage() 生成到 docs/screenshots/panel-a11y.html。
 # 起本地 HTTP 因面板相对 fetch("/config") 在 about:blank 下会被 Chromium 丢弃。
 import http.server
 import json
@@ -320,8 +319,8 @@ def main():
             check("87% 进度条读数为 87%", single["percent"] == "87%" and single["now"] == "87", str(single))
             diag = pg420.evaluate("""() => ["link","auth","egress","service"].map(
                 id => document.getElementById('layer-' + id).textContent.trim())""")
-            check("五层诊断按契约渲染", ["正常" in diag[0], "正常" in diag[1],
-                "异常" in diag[2] and "等待恢复" in diag[2], "未知" in diag[3]] == [True]*4, str(diag))
+            check("五层诊断按契约渲染", all(["正常" in diag[0], "正常" in diag[1],
+                "异常" in diag[2] and "等待恢复" in diag[2], "未知" in diag[3]]), str(diag))
             pg420.screenshot(path=str(SHOTS / "panel-420.png"))
 
             # 0% 是有效值：旧内核 omitempty 会省掉 percent，面板必须显示 0% 而不是 NaN。

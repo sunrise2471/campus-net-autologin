@@ -27,6 +27,7 @@ ssl_verify = false                   # 自签证书门户保持 false
 bind_ip =                            # 高级：手动指定物理网卡 IP（默认自动发现）
 strict_interface_bind = true         # Windows 默认严格；false=接口绑定失败时降级为仅绑源 IP
 net_mode = auto                      # auto/bound/system；system 是显式专家覆盖，会绕过物理栈
+service_targets =                    # 服务层诊断目标（逗号分隔域名，如 www.baidu.com,example.com）；空=服务层显示未知
 clash_api_url =                      # 可选：mihomo 外部控制器（仅本机 loopback）
 clash_api_secret =                   # 控制器密钥（没设留空）
 login_page = /ac_portal/default/pc.html?tabs=pwd
