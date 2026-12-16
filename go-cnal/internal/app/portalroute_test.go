@@ -190,3 +190,22 @@ func TestRouteLabelDoesNotClaimTUN(t *testing.T) {
 		}
 	}
 }
+
+// 探测兜底（2026-12-16）：strict 绑定的红线只是「不发凭据给系统栈」。
+// 门户探测不携带凭据，绑源失败时应无条件回退系统栈（与浏览器同路），
+// 否则手机连校园 WiFi 绑源失败就误报门户不可达。登录路径仍 fail-closed。
+func TestRouteProbeFallsBackUnderStrict(t *testing.T) {
+	p, _, system := routeFixture(NetModeAuto, func() (net.IP, error) {
+		return nil, errors.New("绑源解析失败")
+	})
+	p.strictInterfaceBind = true
+	// 登录/flux：严格，fail-closed。
+	if r := p.routePortal(); r.client != nil {
+		t.Errorf("strict 下 portal 应 fail-closed，实际走了 %s", r.path)
+	}
+	// 探测：无凭据，回退系统栈。
+	r := p.routePortalProbe()
+	if r.client == nil || !r.client.Source().Equal(system.Source()) || r.path != routeSystem {
+		t.Errorf("探测应回退系统栈，实际 path=%s client=%v", r.path, r.client)
+	}
+}

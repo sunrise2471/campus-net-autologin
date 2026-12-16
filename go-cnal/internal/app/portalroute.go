@@ -40,14 +40,27 @@ type portalRoute struct {
 // routePortal 门户页/flux 等宽超时用途的选路。
 func (p *plumbing) routePortal() portalRoute { return p.chooseRoute(p.portal, p.systemPortal) }
 
+// routePortalProbe 门户**探测**专用选路：无凭据，绑源失败时无条件回退系统栈
+// （与浏览器同路），不受 strict_interface_bind 约束。strict 的红线是"不发凭据
+// 给系统栈"，探测不携带凭据，不适用该约束（2026-12-16 手机连校园 WiFi 却报
+// 门户不可达：严格绑定下绑源失败即 fail-closed，探测无兜底）。
+func (p *plumbing) routePortalProbe() portalRoute {
+	return p.chooseRouteMode(p.portal, p.systemPortal, false)
+}
+
 // routeLogin 登录/归属查询等登录超时用途的选路。
 func (p *plumbing) routeLogin() portalRoute { return p.chooseRoute(p.login, p.systemLogin) }
+
+// chooseRoute 三模式选路（默认遵守 strict_interface_bind）。
+func (p *plumbing) chooseRoute(bound, system *netstack.Client) portalRoute {
+	return p.chooseRouteMode(bound, system, true)
+}
 
 // chooseRoute 三模式选路：
 //   - system：强制系统栈，不碰绑源解析（TUN 下那次查询必然失败）；
 //   - bound：只走绑源钉 IP，解析失败 fail-closed；
 //   - auto ：绑源解析成功走绑源，失败转系统栈。
-func (p *plumbing) chooseRoute(bound, system *netstack.Client) portalRoute {
+func (p *plumbing) chooseRouteMode(bound, system *netstack.Client, honorStrict bool) portalRoute {
 	mode := p.netMode
 	if mode == "" {
 		mode = NetModeAuto // 手工装配的 plumbing（测试/旧调用）按默认语义
@@ -89,7 +102,7 @@ func (p *plumbing) chooseRoute(bound, system *netstack.Client) portalRoute {
 	if err == errSourceUnbindable {
 		failKind = "绑源不可用"
 	}
-	if mode == NetModeBound || (mode == NetModeAuto && p.strictInterfaceBind) {
+	if mode == NetModeBound || (honorStrict && mode == NetModeAuto && p.strictInterfaceBind) {
 		return p.noteRoute(portalRoute{
 			path: routeBound,
 			why:  failKind + "（" + routeErrText(err) + "），严格接口绑定拒绝转系统栈",

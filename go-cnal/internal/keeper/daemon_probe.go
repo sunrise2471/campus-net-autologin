@@ -185,6 +185,7 @@ func (d *Daemon) probeUserPath() {
 	// 2026-11-22 修复项 2）：2026-11-21 决议 B——用户路径红持续 ≥5 分钟才
 	// 上浮互证附注；转绿或转未知都清零（未知期间的陈账不是「持续异常」的
 	// 证据，红复来重新起算）。
+	wasBroken := !d.userPathSince.IsZero()
 	if r.Known && !r.OK {
 		if d.userPathSince.IsZero() {
 			d.userPathSince = now
@@ -193,6 +194,10 @@ func (d *Daemon) probeUserPath() {
 		d.userPathSince = time.Time{} // 转绿/转未知即消，且不计时
 	}
 	d.mu.Unlock()
+	// 用户路径首次转红=守护源与浏览器路径可能错位，立即审计（不等 60s）。
+	if !wasBroken && !d.userPathSince.IsZero() && d.OnUserPathBroken != nil {
+		d.OnUserPathBroken()
+	}
 }
 
 // l1RedSessionInterval L1 红时会话核实的下限（不是心跳）：用户路径一断，
@@ -407,13 +412,13 @@ func (d *Daemon) onlineDetail(l1Green bool) string {
 			base = "出口受限（观察：大众站 TLS 被重置；认证正常；勿反复重登）"
 		}
 	} else if d.DnsBrokenOnUI() {
-		// 校园 DNS 解析异常（2026-11-22 复盘内因 1）：campus_dns 给假 IP →
-		// 钉假 IP TLS 必死，与真·AC 拉黑（双路都死）区分——分叉时同栈对照
-		// 实测可达，真警报不该记在出口头上。
+		// 解析不可用但实测可达、认证正常。28./198.18. 是 Clash/TUN fake-ip
+		// 段——系统 DNS 也被代理接管，属本机配置非校园故障（12-16 实测）。
+		const hint = "解析给不可用地址（28./198.18. fake-ip？疑似本机 Clash/TUN 接管 DNS，非校园故障）；实测可达、认证正常，勿反复重登"
 		if !d.dnsBrokenSince.IsZero() && now.Sub(d.dnsBrokenSince) >= l2StreakThreshold {
-			base = "校园 DNS 解析异常持续较久（校园 DNS 持续给不可用的解析结果；实测网络可达；认证正常；勿反复重登）"
+			base = "校园 DNS 解析异常持续较久（" + hint + "）"
 		} else {
-			base = "校园 DNS 解析异常（解析结果不可用；实测网络可达；认证正常；勿反复重登）"
+			base = "校园 DNS 解析异常（" + hint + "）"
 		}
 	} else {
 		base = d.v6Detail()

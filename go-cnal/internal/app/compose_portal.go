@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"cnal/internal/clashapi"
 	"cnal/internal/keeper"
@@ -437,6 +438,11 @@ func (p *plumbing) fluxQuery(cfg daemonConfig) (map[string]string, error) {
 		map[string]string{"Content-Type": "application/x-www-form-urlencoded"}, r.pin)
 	if err != nil {
 		return nil, err
+	}
+	// 非 UTF-8 响应把中文键名变乱码被面板当流量显示（2026-12-16 真机）。
+	// 不猜编码：明确报错，UI 走结构化提示而非铺乱码。
+	if !utf8.ValidString(body) {
+		return nil, errors.New("门户流量页返回非 UTF-8 编码，暂不支持解析；请在浏览器登录页查看流量明细")
 	}
 	return parseFluxTable(body), nil
 }

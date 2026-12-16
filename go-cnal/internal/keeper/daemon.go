@@ -55,6 +55,8 @@ type Daemon struct {
 	// WLAN、默认路由已切有线，状态全绿但用户上不了网）。Tick goroutine 同步
 	// 调用，必须立即返回（组合根自己异步探测）。
 	OnSourceAudit func()
+	// OnUserPathBroken 用户路径转红缝（浏览器不通=多网卡错位）：立即源审计。回调须立即返回。
+	OnUserPathBroken func()
 	// ProbeL2 出口策略观察（L2 DPI）：返回 "restricted"（大众站被 RST）/
 	// "ok"；nil = 未接线。只观察，绝不参与判定——对抗 DPI 属违规。
 	ProbeL2 func() string

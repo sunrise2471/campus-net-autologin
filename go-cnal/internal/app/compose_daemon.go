@@ -35,6 +35,12 @@ func newDaemon(cfg daemonConfig, p *plumbing) *keeper.Daemon {
 			go p.rd.force(time.Now())
 		}
 	}
+	// 用户路径首次转红（多网卡错位）立即审计：与定期审计同一动作，只是不等 60s。
+	d.OnUserPathBroken = func() {
+		if p.rd != nil {
+			go p.rd.force(time.Now())
+		}
+	}
 	// 流量能力（只读）：零值配置回落内核默认 10 分钟 / 80,90。
 	d.SetFluxPollInterval(cfg.FluxPollInterval)
 	if cfg.FluxWarnAt > 0 {
@@ -57,7 +63,7 @@ func newDaemon(cfg daemonConfig, p *plumbing) *keeper.Daemon {
 		// 门户可达是「需要域名解析」的操作：绑源解析成功走绑源钉 IP，
 		// auto 下失败转系统栈（TUN 接管时与浏览器同路）；bound 手动模式
 		// 解析失败则返回 false（fail-closed，不猜地址）。
-		r := p.routePortal()
+		r := p.routePortalProbe()
 		if r.client == nil {
 			return false
 		}

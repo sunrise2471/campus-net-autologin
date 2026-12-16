@@ -217,3 +217,35 @@ type bundleFailSave struct{}
 func (*bundleFailSave) Load(string) (string, error)         { return "", errors.New("无") }
 func (*bundleFailSave) LoadLegacy() (string, string, error) { return "", "", errors.New("无") }
 func (*bundleFailSave) Save(string, string) error           { return errors.New("keystore 写入失败") }
+
+func TestStripPhysicalConfig(t *testing.T) {
+	dir := t.TempDir()
+	ini := filepath.Join(dir, "config.ini")
+	content := "[keeper]\nusername = user1\nserver = https://portal.example\ncampus_dns = 10.129.17.10\n" +
+		"v6_peer = 1::2\nnet_mode = auto\nbind_ip = 10.0.0.5\nfree_windows = 23:00-06:00\n\n[response]\nsuccess_marks = 成功\n"
+	if err := os.WriteFile(ini, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := StripPhysicalConfig(ini); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(ini)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := string(got)
+	// 物理参数被清空。
+	for _, k := range []string{"campus_dns", "v6_peer", "net_mode", "bind_ip"} {
+		if strings.Contains(s, k+" = 10") || strings.Contains(s, k+" = 1::") ||
+			strings.Contains(s, k+" = auto") {
+			t.Fatalf("物理参数 %s 未清空:\n%s", k, s)
+		}
+	}
+	// 账号/门户/时段/词表保留。
+	for _, keep := range []string{"username = user1", "server = https://portal.example",
+		"free_windows = 23:00-06:00", "success_marks = 成功"} {
+		if !strings.Contains(s, keep) {
+			t.Fatalf("迁移应保留 %q，却丢了:\n%s", keep, s)
+		}
+	}
+}

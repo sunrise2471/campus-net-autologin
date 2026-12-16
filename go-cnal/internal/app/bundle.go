@@ -362,3 +362,25 @@ func ImportBundle(cfgPath string, data []byte) (BundleSummary, error) {
 	}
 	return summary, nil
 }
+
+// devicePhysicalKeys 从 PC 迁移到手机时必须清空的物理层参数：
+// 这些值描述的是来源设备的网卡/DNS/栈配置，在目标设备上无意义甚至有害
+// （手机 WiFi 段绑源解析 PC 有线口 DNS 会失败 → 误报门户不可达）。
+// 账号、密码、门户地址、词表、免认证时段等均保留，重启后目标设备自行发现物理源。
+var devicePhysicalKeys = []string{
+	"campus_dns", "v6_peer", "peer_opr", "peer_path",
+	"bind_ip", "net_mode", "dual_stack",
+}
+
+// StripPhysicalConfig 把 ini 里的物理层参数清空（空值 = 默认/自动发现）。
+// 仅供移动端导入后调用；PC 的 CLI import 保留原值（同机同网无需清）。
+func StripPhysicalConfig(cfgPath string) error {
+	old := cfgPathCached
+	cfgPathCached = cfgPath
+	defer func() { cfgPathCached = old }()
+	blank := map[string]string{}
+	for _, k := range devicePhysicalKeys {
+		blank[k] = ""
+	}
+	return updateIniSection("keeper", blank)
+}
