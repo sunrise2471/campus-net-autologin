@@ -87,6 +87,7 @@ async function refresh() {
     }
     document.getElementById("rebind-btn").hidden = true;
     renderFlux(null);
+    renderDiagnosis({});
     setGlyph("", "paused");
   }
 }
@@ -134,7 +135,15 @@ const LAYER_LABEL = { link: "链路", local: "本机", auth: "认证", egress: "
 const LAYER_STATUS = { ok: "正常", abnormal: "异常", unknown: "未知", "n/a": "不适用" };
 function renderDiagnosis(s) {
   const dg = s.diagnosis;
-  if (!dg || !Array.isArray(dg.layers)) return;
+  const ids = ["link", "local", "auth", "egress", "service"];
+  if (!dg || !Array.isArray(dg.layers)) {
+    // 旧内核/未接线：如实标未知，不留「—」让人以为渲染坏了。
+    for (const id of ids) {
+      const el = document.getElementById("layer-" + id);
+      if (el) el.textContent = "未知";
+    }
+    return;
+  }
   for (const l of dg.layers) {
     const el = document.getElementById("layer-" + l.id);
     if (!el) continue;

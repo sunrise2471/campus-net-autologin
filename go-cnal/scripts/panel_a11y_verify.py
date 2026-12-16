@@ -1,20 +1,16 @@
-# 面板无障碍验收（Android M1，真机之前）：真 Chrome 在 375px + 粗指针下
-# 逐个回读可交互控件的 computed min-height，断言全部 ≥44px，并点一遍主要
-# 流程；控制台一有 error 即失败，每步截图落 docs/screenshots/panel-a11y-*.png。
-#
-# 用法：python -I scripts\panel_a11y_verify.py
-# 前置：本机 Chrome（channel="chrome"）；面板页由 Go 侧生成到
-#       docs/screenshots/panel-a11y.html（panelPage() 的唯一出处）。
-#
-# 为什么起本地 HTTP：面板 JS 用相对路径 fetch("/config")，在 about:blank
-# 下会被 Chromium 直接丢弃，路由拦不到。真机 WebView 也是 http://127.0.0.1，
-# 用同源 HTTP 伺服才能测到真实的懒加载/空态/错误态。
+# 面板无障碍验收：真 Chrome 375px+粗指针断言交互控件 min-height ≥44px，
+# 点主流程，error 即失败，截图落 docs/screenshots/。
+# 用法：python -I scripts\panel_a11y_verify.py（需本机 Chrome）
+# 面板页由 Go 侧 panelPage() 生成到 docs/screenshots/panel-a11y.html。
+# 起本地 HTTP 因面板相对 fetch("/config") 在 about:blank 下会被 Chromium 丢弃。
 import http.server
 import json
 import socketserver
 import sys
 import threading
 from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from panel_diag_mock import DIAGNOSIS
 
 from playwright.sync_api import sync_playwright
 
@@ -57,6 +53,7 @@ REAL_STATE = {
     "unauth_sources": [],
     "flux": {"used": "10.3844G", "quota": "12G", "has_percent": True,
              "percent": 87, "level": "warn"},
+    "diagnosis": DIAGNOSIS,
 }
 ZERO_STATE = dict(REAL_STATE, flux={"used": "0M", "quota": "4G",
                                    "has_percent": True, "percent": 0, "level": "ok"})
@@ -318,10 +315,13 @@ def main():
             single = pg420.evaluate("""() => ({
                 scroll: document.documentElement.scrollHeight,
                 percent: document.getElementById('flux-percent').textContent.trim(),
-                now: document.getElementById('flux-track').getAttribute('aria-valuenow'),
-            })""")
+                now: document.getElementById('flux-track').getAttribute('aria-valuenow')})""")
             check("420×760 真实状态页单屏", single["scroll"] <= 760, str(single))
             check("87% 进度条读数为 87%", single["percent"] == "87%" and single["now"] == "87", str(single))
+            diag = pg420.evaluate("""() => ["link","auth","egress","service"].map(
+                id => document.getElementById('layer-' + id).textContent.trim())""")
+            check("五层诊断按契约渲染", ["正常" in diag[0], "正常" in diag[1],
+                "异常" in diag[2] and "等待恢复" in diag[2], "未知" in diag[3]] == [True]*4, str(diag))
             pg420.screenshot(path=str(SHOTS / "panel-420.png"))
 
             # 0% 是有效值：旧内核 omitempty 会省掉 percent，面板必须显示 0% 而不是 NaN。
