@@ -75,6 +75,9 @@ type daemonConfig struct {
 	FluxPollInterval time.Duration
 	FluxWarnAt       float64
 	FluxCriticalAt   float64
+	// ServiceTargets 服务层探针目标（逗号分隔域名）：公共锚点 + 用户常访问站点。
+	// 空 = 未配置，服务层输出未知，不编造正常/异常。
+	ServiceTargets []string
 
 	// StrictInterfaceBind Windows 默认严格：接口绑定失败时不转系统栈、
 	// 不发凭据；显式 false 时允许降级为仅绑源 IP。非 Windows 不生效。
@@ -271,6 +274,12 @@ func loadDaemonConfig(path string) (daemonConfig, error) {
 				continue // 非法回落默认，不拦启动
 			}
 			c.FluxWarnAt, c.FluxCriticalAt = warn, crit
+		case "service_targets":
+			for _, x := range strings.Split(v, ",") {
+				if s := strings.TrimSpace(x); s != "" {
+					c.ServiceTargets = append(c.ServiceTargets, s)
+				}
+			}
 		case "v6_peer":
 			c.V6Peer = v
 		case "peer_opr":
