@@ -14,7 +14,7 @@
 
 | 目录 | 版本 | 平台 | 说明 |
 |---|---|---|---|
-| [`go-cnal/`](go-cnal/) | Go v2.5.1-go | Windows | 主实现：同一内核跑托盘/无头/Android 三种壳。`go test ./...` 跑测试 |
+| [`go-cnal/`](go-cnal/) | Go v2.5.2-go | Windows | 主实现：同一内核跑托盘/无头/Android 三种壳。`go test ./...` 跑测试 |
 | [`go-cnal-android/`](go-cnal-android/) | Kotlin M1 | Android | Go 内核的 Android 壳（AAR + 前台服务）。`./gradlew :app:testDebugUnitTest` 跑测试 |
 
 Go 版与 Android 版只在本校（ac_portal 族）验证过，异校未实测。
@@ -45,7 +45,7 @@ Go 版与 Android 版只在本校（ac_portal 族）验证过，异校未实测�
 | ⚠️ 服务端踢人本身 | 无法阻止服务端踢你，但秒级自动恢复，体感即"无感" |
 | ⚠️ 出口 DPI 风控窗口 | 只观察告警，不干预（见「四层闸机」） |
 | ⚠️ 多设备上限 | 参考校无线一个账号可关联 4 个硬件地址；实测多设备会话相互独立（手机重登不影响电脑），超上限才互踢 |
-| ⚠️ 手机端 | Android 0.1.8 已发布（Go 内核 AAR + 前台服务 + 开机自启 + 配置包导入，见 `go-cnal-android/`；同版 Windows v2.5.1-go） |
+| ⚠️ 手机端 | Android 0.1.9 已发布（Go 内核 AAR + 前台服务 + 开机自启 + 配置包导入，见 `go-cnal-android/`；同版 Windows v2.5.2-go） |
 | ⚠️ IPv6 会话 | **双栈补绑已支持，默认关**：门户登录是双栈协议——登录体带 `ipv4or6=<你在另一栈的地址>` 时一次认证同时绑定 v4/v6（门户前端 `logic_new.js` 注释原文「ipv4,ipv6一次认证」）。`dual_stack = true` 时守护重登前现场握手对端并自动携带该字段，踢线后 v6 随重登回真；**对端入口与操作名是校事实**，异校需在 config.ini 配 `v6_peer`/`peer_opr`（留空 = 功能关闭，零影响）。参考校实测：补绑后 v6 `isOnline` 立刻转真，且普通重登不会把它冲掉（2026-11-06）。面板 v6 读数同样按源绑定；选不出校园源会报“不可观测” |
 
 ## 四层闸机模型（理解本产品边界的关键）

@@ -1,0 +1,6 @@
+{
+  "schema": 1,
+  "task_class": "bugfix-known-cause",
+  "forks": [],
+  "no_fork_reason": "已知成因 bugfix（v6 补绑 DoBind 绕闸门→共用 RateLimit，TDD 全绿）+事故复盘归档+本机关 dual_stack。无 UI/接口改动，无设计分叉。hook 所列 16 个 UI 文件本轮未改。"
+}

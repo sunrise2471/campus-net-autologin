@@ -5,6 +5,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -177,5 +178,30 @@ func TestSwitchAccountRateLimitDoesNotReleaseSessions(t *testing.T) {
 	if logouts != afterFirst {
 		t.Errorf("闸门拦截后仍注销了会话（注销 %d → %d）——拦截必须发生在注销之前，"+
 			"否则就是「不打门户却把用户的网踢了」", afterFirst, logouts)
+	}
+}
+
+// 2026-12-17 残余闸门缺口：切号主认证过闸后，额外 v6 地址补绑（DoBind）
+// 也是携带完整凭据的登录请求，却绕过账号级闸门。双栈 + 同接口多个公网 v6
+// 地址时，一次切号 = 1 次主认证 + N 次补绑，全打门户却只扣 1 次预算——这是
+// 12-10 账号级冻结事故的同源残留。补绑必须与主认证共用同一份额度。
+func TestBindV6RespectsRateLimit(t *testing.T) {
+	const cap = 1
+	p, cfg, logins := rateLimitSwitchFixture(t, cap)
+	p.action.DualStack = true
+	ops := p.sessionOps(cfg)
+
+	// 主认证消费掉唯一额度（模拟切号的 authenticate 已过闸）。
+	if err := ops.admit(); err != nil {
+		t.Fatalf("首次过闸应放行: %v", err)
+	}
+
+	// 预算耗尽：额外 v6 补绑必须被闸门挡住，不得再向门户发登录请求。
+	err := ops.bindV6(net.ParseIP("2001:db8::1"))
+	if err == nil || !strings.Contains(err.Error(), "额度") {
+		t.Errorf("预算耗尽时 bindV6 应返回额度错误，实际: %v", err)
+	}
+	if *logins != 0 {
+		t.Errorf("预算耗尽后 bindV6 仍发了 %d 次登录——补绑必须与主认证共用同一份额度", *logins)
 	}
 }

@@ -295,23 +295,26 @@ func (p *plumbing) releaseV6All(cfg daemonConfig) v6Release {
 // sessionOps 是切账号网络动作的唯一接线点（面板与测试共用同一套）。
 // v6 注销只在双栈开时接管：双栈没开时 v6 不归本次切换管。
 func (p *plumbing) sessionOps(cfg daemonConfig) sessionOps {
-	return sessionOps{
-		// 准入闸门 = 账号级速率闸门（与主链路登录、通道登录共用同一份预算）。
-		// 放行即记账：闸门管的是「向门户发登录请求的次数」，不是成功率——
-		// 失败的登录同样消耗校园的反暴力额度（真机 2026-12-10：27 次无效切号
-		// 把账号打进冻结，冻结是账号级的，同账号的手机一起断网）。
-		//
-		// rl 为 nil（测试替身/早期装配）= 无闸门，放行——不得 nil panic。
-		admit: func() error {
-			if p.rl == nil {
-				return nil
-			}
-			if !p.rl.AllowAutoLogin() {
-				return fmt.Errorf("账号级登录额度已用尽（本小时上限 %d 次），已停止向门户发登录请求以免触发校园反暴力冻结", p.rl.Cap())
-			}
-			p.rl.RecordSuccess(time.Now())
+	// 准入闸门 = 账号级速率闸门（与主链路登录、通道登录共用同一份预算）。
+	// 放行即记账：闸门管的是「向门户发登录请求的次数」，不是成功率——
+	// 失败的登录同样消耗校园的反暴力额度（真机 2026-12-10：27 次无效切号
+	// 把账号打进冻结，冻结是账号级的，同账号的手机一起断网）。
+	//
+	// 主认证与额外 v6 补绑共用这道闸：DoBind 也是携带凭据的登录请求，双栈
+	// + 多个公网 v6 地址时一次切号 = 1 主认证 + N 补绑，补绑若不过闸就绕过了
+	// 预算（12-10 冻结事故的同源残留）。rl 为 nil（测试替身/早期装配）= 放行。
+	gate := func() error {
+		if p.rl == nil {
 			return nil
-		},
+		}
+		if !p.rl.AllowAutoLogin() {
+			return fmt.Errorf("账号级登录额度已用尽（本小时上限 %d 次），已停止向门户发登录请求以免触发校园反暴力冻结", p.rl.Cap())
+		}
+		p.rl.RecordSuccess(time.Now())
+		return nil
+	}
+	return sessionOps{
+		admit: gate,
 		releaseV6: func() v6Release {
 			if !cfg.DualStack {
 				return v6Release{}
@@ -330,6 +333,10 @@ func (p *plumbing) sessionOps(cfg daemonConfig) sessionOps {
 			}
 		},
 		bindV6: func(addr net.IP) error {
+			// 补绑也是一次携带凭据的门户登录，先过同一份账号级闸门。
+			if err := gate(); err != nil {
+				return err
+			}
 			// 校园 v6 无 NAT：本地地址就是门户要写的 ipv4or6（对端握手实测
 			// 原样返回，省一次每地址往返）。DoBind 内部仍走完整登录判定。
 			if _, err := p.action.DoBind(addr.String()); err != nil {
