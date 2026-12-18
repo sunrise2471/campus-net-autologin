@@ -1,6 +1,117 @@
 {
   "schema": 1,
-  "task_class": "bugfix-known-cause",
-  "forks": [],
-  "no_fork_reason": "已知成因 bugfix（v6 补绑 DoBind 绕闸门→共用 RateLimit，TDD 全绿）+事故复盘归档+本机关 dual_stack。无 UI/接口改动，无设计分叉。hook 所列 16 个 UI 文件本轮未改。"
+  "task_class": "docs-new",
+  "forks": [
+    {
+      "fork": "本次改动是否构成正式版本发布",
+      "options": [
+        {
+          "label": "发 patch 2.5.2-go",
+          "target": { "file": "go-cnal/internal/buildinfo/buildinfo.go" }
+        },
+        {
+          "label": "不发版只 commit",
+          "target": { "file": "go-cnal/docs/adr/0004-patch-release-252-and-dual-end-version-alignment.md" }
+        }
+      ],
+      "picked": "发 patch 2.5.2-go",
+      "evidence": {
+        "kind": "memory",
+        "ref": "log#4",
+        "asserts": ["检测并自动对齐", "只告警不够"]
+      },
+      "target": { "file": "go-cnal/docs/adr/0004-patch-release-252-and-dual-end-version-alignment.md" },
+      "cost_if_wrong": "high",
+      "verified": true
+    },
+    {
+      "fork": "Android 侧版本对齐方式",
+      "options": [
+        {
+          "label": "重编 AAR + 升 0.1.9",
+          "target": { "file": "go-cnal-android/app/build.gradle.kts" }
+        },
+        {
+          "label": "只升版本号不重编 AAR",
+          "target": { "file": "go-cnal-android/app/build.gradle.kts" }
+        }
+      ],
+      "picked": "重编 AAR + 升 0.1.9",
+      "evidence": {
+        "kind": "repo",
+        "ref": "AGENTS.md:15",
+        "asserts": ["文档不得说未发布的话", "核对实际发布版本"]
+      },
+      "target": { "file": "go-cnal-android/app/libs/mobile.aar" },
+      "cost_if_wrong": "high",
+      "verified": true
+    },
+    {
+      "fork": "临时诊断脚本 diag-now.ps1 的归属",
+      "options": [
+        {
+          "label": "删除，不进 git/发布包",
+          "target": { "file": "go-cnal/scripts/diag-dns-hijack.ps1" }
+        },
+        {
+          "label": "留在 scripts 不进发布包",
+          "target": { "file": "go-cnal/scripts/diag-now.ps1" }
+        }
+      ],
+      "picked": "删除，不进 git/发布包",
+      "evidence": {
+        "kind": "memory",
+        "ref": "log#6",
+        "asserts": ["临时排查脚本用完即删", "不进仓库不进发布包"]
+      },
+      "target": { "file": "go-cnal/scripts/diag-now.ps1" },
+      "cost_if_wrong": "low",
+      "verified": true
+    },
+    {
+      "fork": "本机私编 exe 的处置",
+      "options": [
+        {
+          "label": "换成官方 2.5.2 exe",
+          "target": { "file": "go-cnal/scripts/build.ps1" }
+        },
+        {
+          "label": "保持私编 exe 不动",
+          "target": { "file": "go-cnal/internal/buildinfo/buildinfo.go" }
+        }
+      ],
+      "picked": "换成官方 2.5.2 exe",
+      "evidence": {
+        "kind": "repo",
+        "ref": "go-cnal/internal/buildinfo/buildinfo.go:14",
+        "asserts": ["Kernel", "唯一出处"]
+      },
+      "target": { "file": "go-cnal/scripts/build.ps1" },
+      "cost_if_wrong": "low",
+      "verified": true
+    },
+    {
+      "fork": "git 提交边界",
+      "options": [
+        {
+          "label": "commit 到 release 不 push",
+          "target": { "file": ".claimrail/cards/2026-12-18-v6-rebind-gate.json" }
+        },
+        {
+          "label": "commit 并 push",
+          "target": { "file": ".claimrail/cards/2026-12-18-v6-rebind-gate.json" }
+        }
+      ],
+      "picked": "commit 到 release 不 push",
+      "evidence": {
+        "kind": "repo",
+        "ref": "AGENTS.md:3",
+        "asserts": ["git 守则", "破坏性操作"]
+      },
+      "target": { "file": ".claimrail/cards/2026-12-18-v6-rebind-gate.json" },
+      "cost_if_wrong": "high",
+      "verified": true
+    }
+  ],
+  "no_fork_reason": "本轮未改任何 UI 文件（panel.html/panel.css 等最后改动在 df4751d/8a13bea 的更早提交）。文档面改动（README/GLOSSARY/ADR/release-notes/复盘）均为已拍板发布的配套记录，无新增设计分叉。"
 }

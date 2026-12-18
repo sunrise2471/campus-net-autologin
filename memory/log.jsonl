@@ -3,3 +3,4 @@
 {"kind":"rejection","key":"release-version-v2.4.2","what":"本次 Windows 根治修复发布 v2.4.2-go 且不发布 Android APK","why":"接口绑定与严格凭据路径作为 Windows 修复版本","at":3}
 {"kind":"rejection","key":"route-auto-align","what":"多网卡错位要检测并自动对齐，不要只告警","why":"用户明确要根治连到网用不了，只告警不够","at":4}
 {"kind":"rejection","key":"probe-no-credential-fallback","what":"门户探测不携带凭据，绑源失败应回退系统栈不受 strict 约束","why":"strict 的红线只是不发凭据给系统栈，探测无凭据不适用","at":5}
+{"kind":"rejection","key":"no-temp-diag-script","what":"临时排查脚本用完即删，不进仓库不进发布包","why":"用户明确不要脚本，结论沉淀进复盘文档而非工具","at":6}
